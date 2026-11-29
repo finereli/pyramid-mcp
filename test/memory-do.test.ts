@@ -8,10 +8,10 @@ function freshUser() {
 }
 
 describe('MemoryDO storage', () => {
-  it('seeds the five base models on first use, all marked seed', async () => {
+  it('seeds the four shared models on first use, all marked seed (each agent\'s self comes with its first call)', async () => {
     const u = freshUser();
     const models = await u.listModels();
-    expect(models.map(m => m.name).sort()).toEqual(['memory', 'self', 'system', 'user', 'world']);
+    expect(models.map(m => m.name).sort()).toEqual(['memory', 'system', 'user', 'world']);
     expect(models.every(m => m.isSeed)).toBe(true);
   });
 
@@ -66,7 +66,7 @@ describe('MemoryDO storage', () => {
     expect(conf.earliest).not.toBeNull();
 
     const stats = await u.getStats();
-    expect(stats.models).toBe(5);
+    expect(stats.models).toBe(4);
     expect(stats.observations).toBe(2);
     expect(stats.observationSize.count).toBe(2);
     expect(stats.observationSize.minChars).toBe('first thing worth remembering about Eli'.length);
@@ -373,7 +373,7 @@ describe('pyramid — verifier-driven coverage (guard, failure, multi-tier, adva
     const r = await u.advanceAll();
     expect(r.perModel['proj']!.error).toBeTruthy();
     expect(r.remaining).toBe(true);
-    expect(r.models).toBeGreaterThanOrEqual(7); // 5 seeds + proj + other (archived included)
+    expect(r.models).toBeGreaterThanOrEqual(6); // 4 seeds + proj + other (archived included)
     expect((await u.listAllSummariesForModel(m.id)).length).toBe(0);
   });
 

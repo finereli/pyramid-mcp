@@ -16,15 +16,21 @@ import { handleMcpRequest } from './mcp.js';
 import { synthesize, looksLikeReasoning } from './synth.js';
 import { embed, embedOne, EMBEDDING_DIM } from './embeddings.js';
 import { batchTier0, batchRollup, buildTier0Job, buildRollupJob, stubSynthesize, type SynthJob } from './pyramid.js';
+import { AGENT_HEADER, DEFAULT_AGENT, isSelfModel, isValidAgent, selfModelName } from './agents.js';
 
 export interface Env {
   MEMORY_DO: DurableObjectNamespace<MemoryDO>;
   AI: Ai;
 }
 
-/** The five seed models, protected from archive/rename. Cold-start scaffold. */
+/** The self model's description; each agent gets its own self model (see agents.ts). */
+export const SELF_DESCRIPTION = "The agent's own self-model — its voice, dispositions, and evolving sense of who it is.";
+
+/**
+ * The shared seed models, protected from archive/rename. Cold-start scaffold.
+ * Each agent's self model is a seed too, created the first time that agent calls.
+ */
 export const SEED_MODELS: ReadonlyArray<{ name: string; description: string }> = [
-  { name: 'self', description: "The agent's own self-model — its voice, dispositions, and evolving sense of who it is." },
   { name: 'user', description: 'The human it primarily serves — who they are, what they care about, the central column of memory.' },
   { name: 'system', description: 'The operating substrate — how the agent works, what it knows about itself as software, its tools and constraints.' },
   { name: 'world', description: 'Everything else, until it differentiates into specific models. An escape valve, not a destination.' },
@@ -34,15 +40,18 @@ export const SEED_MODELS: ReadonlyArray<{ name: string; description: string }> =
 export const PROTECTED_SEED_NAMES: ReadonlySet<string> = new Set(SEED_MODELS.map(m => m.name));
 
 /**
- * Models the agent writes about itself, so no outside summarizer compresses
- * them: their notes stay raw and the agent keeps a self-portrait instead.
+ * Models an agent writes about itself (every agent's self), so no outside
+ * summarizer compresses them: their notes stay raw and the agent keeps a
+ * self-portrait instead.
  */
-export const AGENT_WRITTEN_MODELS: ReadonlySet<string> = new Set(['self']);
+export function isAgentWritten(name: string): boolean {
+  return isSelfModel(name);
+}
 
 export interface PortraitVersion { id: number; text: string; why: string; createdAt: number }
 
 export function isProtectedSeed(name: string): boolean {
-  return PROTECTED_SEED_NAMES.has(name);
+  return PROTECTED_SEED_NAMES.has(name) || isSelfModel(name);
 }
 
 // ---------- Row shapes ----------
@@ -132,9 +141,16 @@ export class MemoryDO extends DurableObject<Env> {
     this.ensureSeedModels();
   }
 
-  /** MCP JSON-RPC endpoint — the server is hosted in this DO (see mcp.ts). */
+  /**
+   * MCP JSON-RPC endpoint — the server is hosted in this DO (see mcp.ts). The
+   * Worker names the calling agent in AGENT_HEADER (overwriting anything the
+   * client sent); no header means a pre-agent grant, DEFAULT_AGENT.
+   */
   override fetch(request: Request): Promise<Response> {
-    return handleMcpRequest(this, request);
+    const named = request.headers.get(AGENT_HEADER)?.trim().toLowerCase();
+    const agent = named && isValidAgent(named) ? named : DEFAULT_AGENT;
+    this.ensureSelfModel(agent);
+    return handleMcpRequest(this, request, agent);
   }
 
   // ---------- Schema ----------
@@ -200,6 +216,14 @@ export class MemoryDO extends DurableObject<Env> {
     try { this.sql.exec('ALTER TABLE summaries ADD COLUMN source_chars INTEGER'); } catch { /* already present */ }
     // The user's timezone when each note was recorded, so dates read in local time even after a move.
     try { this.sql.exec('ALTER TABLE observations ADD COLUMN tz TEXT'); } catch { /* already present */ }
+    // Agents (Nov 2026): each agent keeps its own portrait and self model. The
+    // one portrait and the one `self` model there were belong to DEFAULT_AGENT.
+    try { this.sql.exec(`ALTER TABLE self_portrait ADD COLUMN agent TEXT NOT NULL DEFAULT '${DEFAULT_AGENT}'`); } catch { /* already present */ }
+    this.sql.exec('CREATE INDEX IF NOT EXISTS idx_portrait_agent ON self_portrait(agent, id)');
+    const owned = selfModelName(DEFAULT_AGENT);
+    if (this.sql.exec('SELECT 1 FROM models WHERE name = ?', owned).toArray().length === 0) {
+      this.sql.exec('UPDATE models SET name = ? WHERE name = ?', owned, 'self');
+    }
     // Migration from the time-window pyramid (pre Aug 2026): a summary without
     // provenance rows is invalid in this design — nothing can be covered by it
     // and nothing can roll it up. Drop any such rows; the pyramid regrows
@@ -241,6 +265,30 @@ export class MemoryDO extends DurableObject<Env> {
         crypto.randomUUID(), m.name, m.description, now,
       );
     }
+  }
+
+  /** Create the agent's self model the first time it calls. A seed: protected like the others. */
+  ensureSelfModel(agent: string): void {
+    this.sql.exec(
+      'INSERT INTO models (id, name, description, is_seed, created_at) VALUES (?, ?, ?, 1, ?) ON CONFLICT(name) DO NOTHING',
+      crypto.randomUUID(), selfModelName(agent), SELF_DESCRIPTION, Date.now(),
+    );
+  }
+
+  /**
+   * SQL condition on `o.id`: the observation is visible to `agent`, i.e. not
+   * tagged only to other agents' self models. A note tagged to another agent's
+   * self and to a shared model is shared knowledge and stays visible.
+   */
+  private visibleTo(agent: string | undefined): { where: string; args: string[] } {
+    if (!agent) return { where: '1', args: [] };
+    return {
+      where: `o.id NOT IN (
+        SELECT t.observation_id FROM observation_tags t JOIN models m ON m.id = t.model_id
+        GROUP BY t.observation_id
+        HAVING SUM(CASE WHEN m.name LIKE 'self:%' AND m.name != ? THEN 0 ELSE 1 END) = 0)`,
+      args: [selfModelName(agent)],
+    };
   }
 
   // ---------- Embeddings (Workers AI bge-m3, via the env.AI binding) ----------
@@ -357,8 +405,7 @@ export class MemoryDO extends DurableObject<Env> {
    * A normalized collision (two models differing only in separators) stays
    * unresolved rather than guessing. Misses keep their original spelling.
    */
-  resolveModelNames(names: string[]): { resolved: string[]; unknown: string[] } {
-    const models = this.listModels();
+  resolveModelNames(names: string[], models: ModelRow[] = this.listModels()): { resolved: string[]; unknown: string[] } {
     const byLower = new Map(models.map(m => [m.name.toLowerCase(), m.name]));
     const byNorm = new Map<string, string | null>();
     for (const m of models) {
@@ -461,15 +508,18 @@ export class MemoryDO extends DurableObject<Env> {
    * pre-normalized, so cosine similarity is a plain dot product. Fine for the
    * single-DO scale we target; revisit with Vectorize only if it gets slow.
    */
-  searchObservations(query: number[], limit = 20, timeWeight = 0.3, includeSummaries = true): ObservationMatch[] {
+  searchObservations(query: number[], limit = 20, timeWeight = 0.3, includeSummaries = true, agent?: string): ObservationMatch[] {
     const q = normalizeVec(query);
     const now = Date.now();
     const score = (v: ArrayBuffer, ts: number) => {
       const sim = dot(q, blobToFloats(v)); // both unit-length → cosine similarity
       return (1 - sim) * (1 - timeWeight) + computeTimePenalty(ts, now) * timeWeight;
     };
+    // Another agent's self is out of reach: its notes are skipped, and it has no
+    // summaries (self models are never summarized).
+    const vis = this.visibleTo(agent);
     const obs = this.sql
-      .exec('SELECT id, text, timestamp, tz, embedding FROM observations WHERE embedding IS NOT NULL')
+      .exec(`SELECT o.id, o.text, o.timestamp, o.tz, o.embedding FROM observations o WHERE o.embedding IS NOT NULL AND ${vis.where}`, ...vis.args)
       .toArray() as Array<{ id: string; text: string; timestamp: number; tz: string | null; embedding: ArrayBuffer }>;
     const scored: ObservationMatch[] = obs.map(r => ({ id: r.id, text: r.text, timestamp: r.timestamp, tz: r.tz, score: score(r.embedding, r.timestamp), kind: 'observation' as const }));
 
@@ -744,7 +794,7 @@ export class MemoryDO extends DurableObject<Env> {
     const maxCalls = opts.maxCalls ?? Number.POSITIVE_INFINITY;
     const result: AdvanceResult = { tier0: 0, rollups: 0, remaining: false };
     const model = this.getModelById(modelId);
-    if (!model || AGENT_WRITTEN_MODELS.has(model.name)) return result;
+    if (!model || isAgentWritten(model.name)) return result;
     let calls = 0;
 
     // Roll up every tier that has a full batch, climbing. Returns true if the
@@ -855,10 +905,11 @@ export class MemoryDO extends DurableObject<Env> {
    * several models had just crossed a batch boundary — the same cliff the
    * per-model ramp fixes. The block is capped by characters at render time.)
    */
-  recentObservations(limit = 30): ObservationRow[] {
+  recentObservations(limit = 30, agent?: string): ObservationRow[] {
+    const vis = this.visibleTo(agent);
     const rows = this.sql.exec(
-      'SELECT id, text, timestamp, source, tz FROM observations ORDER BY timestamp DESC, rowid DESC LIMIT ?',
-      limit,
+      `SELECT o.id, o.text, o.timestamp, o.source, o.tz FROM observations o WHERE ${vis.where} ORDER BY o.timestamp DESC, o.rowid DESC LIMIT ?`,
+      ...vis.args, limit,
     ).toArray() as Array<Record<string, unknown>>;
     return rows.map(toObservationRow);
   }
@@ -1055,21 +1106,21 @@ export class MemoryDO extends DurableObject<Env> {
 
   // ---------- Self-portrait ----------
 
-  /** The current self-portrait, or undefined before the agent has written one. */
-  getSelfPortrait(): PortraitVersion | undefined {
-    return this.listPortraitVersions(1)[0];
+  /** The agent's current self-portrait, or undefined before it has written one. */
+  getSelfPortrait(agent: string = DEFAULT_AGENT): PortraitVersion | undefined {
+    return this.listPortraitVersions(1, agent)[0];
   }
 
-  /** Portrait versions, newest first. */
-  listPortraitVersions(limit: number): PortraitVersion[] {
-    return (this.sql.exec('SELECT id, text, why, created_at FROM self_portrait ORDER BY id DESC LIMIT ?', limit)
+  /** The agent's portrait versions, newest first. Ids are global, so an agent's versions aren't numbered 1, 2, 3. */
+  listPortraitVersions(limit: number, agent: string = DEFAULT_AGENT): PortraitVersion[] {
+    return (this.sql.exec('SELECT id, text, why, created_at FROM self_portrait WHERE agent = ? ORDER BY id DESC LIMIT ?', agent, limit)
       .toArray() as Array<{ id: number; text: string; why: string; created_at: number }>)
       .map(r => ({ id: r.id, text: r.text, why: r.why, createdAt: r.created_at }));
   }
 
   /** Store a new version as the current portrait. */
-  saveSelfPortrait(text: string, why: string): number {
-    const row = this.sql.exec('INSERT INTO self_portrait (text, why, created_at) VALUES (?, ?, ?) RETURNING id', text, why, Date.now()).one() as { id: number };
+  saveSelfPortrait(text: string, why: string, agent: string = DEFAULT_AGENT): number {
+    const row = this.sql.exec('INSERT INTO self_portrait (text, why, created_at, agent) VALUES (?, ?, ?, ?) RETURNING id', text, why, Date.now(), agent).one() as { id: number };
     return row.id;
   }
 

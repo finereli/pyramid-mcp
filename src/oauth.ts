@@ -7,12 +7,15 @@
  *     grant. No BYOK step — embedding + synthesis run on Workers AI (env.AI),
  *     billed to the account, so memory works the moment a user signs in.
  *   - mcpApiHandler (apiHandler): token-protected /mcp. The authenticated
- *     principal (Google `sub`, in ctx.props.userId) keys the MemoryDO. No headers.
+ *     principal (Google `sub`, in ctx.props.userId) keys the MemoryDO, and the
+ *     grant's agent (ctx.props.agent, from the client's registered name) picks
+ *     the self model. See agents.ts.
  *
  * UNTESTED until deployed with real Google credentials — see SETUP.md.
  */
 import type { Env } from './index.js';
 import { landingResponse } from './landing.js';
+import { AGENT_HEADER, DEFAULT_AGENT, agentForClient, isValidAgent } from './agents.js';
 
 const GOOGLE_AUTH = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN = 'https://oauth2.googleapis.com/token';
@@ -77,14 +80,21 @@ export const googleAuthHandler = {
       }
       const { sub, email } = (await infoRes.json()) as { sub: string; email: string };
 
+      // The agent is the MCP client's registered name, looked up from the
+      // client id (not taken from state, which round-trips through the browser).
+      const oauthReq = b64urlDecode(state) as { clientId: string };
+      const client = await env.OAUTH_PROVIDER.lookupClient(oauthReq.clientId);
+      const agent = agentForClient(client?.clientName);
+      console.log('oauth:grant', { clientName: client?.clientName ?? null, agent });
+
       // No BYOK step — Workers AI (env.AI) handles embedding + synthesis, so we
       // complete the grant straight away.
       const { redirectTo } = await env.OAUTH_PROVIDER.completeAuthorization({
-        request: b64urlDecode(state),
+        request: oauthReq as never,
         userId: sub,
         scope: ['memory'],
-        metadata: { email },
-        props: { userId: sub, email },
+        metadata: { email, agent },
+        props: { userId: sub, email, agent },
       });
       return Response.redirect(redirectTo, 302);
     }
@@ -99,14 +109,20 @@ export const mcpApiHandler = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname !== '/mcp') return new Response('Not found', { status: 404 });
-    const userId = (ctx as unknown as { props?: { userId?: string } }).props?.userId;
+    const props = (ctx as unknown as { props?: { userId?: string; agent?: string } }).props;
+    const userId = props?.userId;
     if (!userId) {
       console.error('mcp:auth', { error: 'no userId in token props' });
       return new Response('Unauthorized', { status: 401 });
     }
+    // Grants from before agents carry none: they're DEFAULT_AGENT. Always
+    // overwrite the header so a client can't name its own agent.
+    const agent = props.agent && isValidAgent(props.agent) ? props.agent : DEFAULT_AGENT;
+    const forwarded = new Request(request);
+    forwarded.headers.set(AGENT_HEADER, agent);
     try {
       const stub = env.MEMORY_DO.get(env.MEMORY_DO.idFromName(userId));
-      return await stub.fetch(request);
+      return await stub.fetch(forwarded);
     } catch (e) {
       console.error('mcp:do-error', { userId, error: String(e), stack: e instanceof Error ? e.stack : undefined });
       throw e;

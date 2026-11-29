@@ -1,0 +1,93 @@
+import { SELF, env } from 'cloudflare:test';
+import { describe, it, expect } from 'vitest';
+import { agentForClient, DEFAULT_AGENT } from '../src/agents.js';
+
+async function call(userId: string, agent: string | null, name: string, args: object): Promise<string> {
+  const headers: Record<string, string> = { 'content-type': 'application/json', 'x-user-id': userId };
+  if (agent) headers['x-pyramid-agent'] = agent;
+  const res = await SELF.fetch('https://example.com/mcp', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+  });
+  const json = (await res.json()) as { result: { content: Array<{ text: string }> } };
+  return json.result.content[0]!.text;
+}
+
+const user = () => 'agents-' + crypto.randomUUID();
+
+describe('agentForClient', () => {
+  it('maps registered client names to agents', () => {
+    expect(agentForClient('Claude Code')).toBe('coder');
+    expect(agentForClient('Claude Code (pyramid)')).toBe('coder');
+    expect(agentForClient('claude-code')).toBe('coder');
+    expect(agentForClient('Glopus')).toBe('glopus');
+    expect(agentForClient('Claude')).toBe('coder');
+    expect(agentForClient('claude.ai')).toBe('coder');
+    expect(agentForClient('Claudette')).toBe('claudette');
+    expect(agentForClient('My  Writer Agent!')).toBe('my-writer-agent');
+    expect(agentForClient(undefined)).toBe(DEFAULT_AGENT);
+    expect(agentForClient('  ')).toBe(DEFAULT_AGENT);
+    expect(agentForClient('!!!')).toBe(DEFAULT_AGENT);
+  });
+});
+
+describe('agents: one pyramid, a self each', () => {
+  it('each agent writes and reads its own portrait and self notes', async () => {
+    const u = user();
+    await call(u, 'coder', 'edit_self', { old_text: '', new_text: 'I am the coder.', why: 'first' });
+    await call(u, 'reader', 'edit_self', { old_text: '', new_text: 'I am the reading companion.', why: 'first' });
+
+    const coder = await call(u, 'coder', 'load_memory', {});
+    expect(coder).toContain('I am the coder.');
+    expect(coder).not.toContain('reading companion');
+    const reader = await call(u, 'reader', 'load_memory', {});
+    expect(reader).toContain('I am the reading companion.');
+    expect(reader).not.toContain('I am the coder.');
+
+    // load_model("self") is your own; the edit notes stay with it.
+    const rself = await call(u, 'reader', 'load_model', { name: 'self' });
+    expect(rself).toContain('## self');
+    expect(rself).toContain('I am the reading companion.');
+    expect(rself).not.toContain('coder');
+  });
+
+  it("other agents' selves are invisible: index, recall, recent notes, names", async () => {
+    const u = user();
+    const stub = env.MEMORY_DO.get(env.MEMORY_DO.idFromName(u));
+    await call(u, 'coder', 'record_observation', { text: 'Private coder musing about zebras and debugging.', models: ['self'] });
+    await call(u, 'coder', 'record_observation', { text: 'Eli likes zebras, a shared fact.', models: ['self', 'user'] });
+
+    const idx = await call(u, 'reader', 'load_memory', {});
+    expect(idx).not.toContain('self:coder');
+    expect(idx).not.toContain('Private coder musing');
+    expect(idx).toContain('Eli likes zebras'); // tagged to a shared model too
+    expect(idx).toMatch(/- self:/); // its own self, shown as self
+
+    const rec = await call(u, 'reader', 'recall', { query: 'zebras' });
+    expect(rec).not.toContain('Private coder musing');
+    expect(rec).toContain('Eli likes zebras');
+    expect(await call(u, 'coder', 'recall', { query: 'zebras' })).toContain('Private coder musing');
+
+    for (const name of ['self:coder', 'self-coder', 'selfcoder']) {
+      expect(await call(u, 'reader', 'load_model', { name })).toContain('No model named');
+      expect(await call(u, 'reader', 'record_observation', { text: `sneaky ${name}`, models: [name] })).toContain('Unknown model');
+    }
+    expect(await call(u, 'reader', 'create_model', { name: 'self:coder', description: 'x' })).toContain('reserved');
+    expect(await call(u, 'reader', 'rename_model', { old_name: 'world', new_name: 'self:x' })).toContain('reserved');
+    expect(await call(u, 'reader', 'fold', { source: 'world', into: 'self:coder', synthesis: 'x' })).toContain('No model named');
+    expect(await call(u, 'reader', 'archive_model', { name: 'self' })).toContain('protected');
+
+    // The store holds both selves; neither was touched by the reader.
+    const names = (await stub.listModels()).map(m => m.name);
+    expect(names).toContain('self:coder');
+    expect(names).toContain('self:reader');
+  });
+
+  it('a call without an agent is the default agent', async () => {
+    const u = user();
+    await call(u, null, 'edit_self', { old_text: '', new_text: 'Pre-agent me.', why: 'first' });
+    expect(await call(u, DEFAULT_AGENT, 'load_memory', {})).toContain('Pre-agent me.');
+    expect(await call(u, 'reader', 'load_memory', {})).not.toContain('Pre-agent me.');
+  });
+});

@@ -58,7 +58,7 @@ describe('self-portrait (edit_self)', () => {
     for (let i = 0; i < 12; i++) await call(u, 'record_observation', { text: `Self note number ${i} about how I like to work, distinct ${crypto.randomUUID()}`, models: ['self', 'user'] });
     await stub.advanceAll({});
     const st = await stub.getStats();
-    const self = st.perModel.find((m: { name: string }) => m.name === 'self')!;
+    const self = st.perModel.find((m: { name: string }) => m.name === 'self:coder')!;
     const usr = st.perModel.find((m: { name: string }) => m.name === 'user')!;
     expect(self.summaries).toBe(0);
     expect(usr.summaries).toBeGreaterThan(0);

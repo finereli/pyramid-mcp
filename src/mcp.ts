@@ -8,7 +8,8 @@
  * in-DO instance, so they're synchronous). Embedding goes through the DO's
  * `env.AI` binding (Workers AI bge-m3) — no per-user key, nothing to forward.
  */
-import { normName, type MemoryDO } from './memory-do.js';
+import { normName, type MemoryDO, type ModelRow } from './memory-do.js';
+import { isSelfModel, selfModelName } from './agents.js';
 import { isValidTimeZone, localDate, localStamp } from './time.js';
 import { formatRecall, formatRecentNotes, formatModelView, formatModelIndex } from './format.js';
 import { renderWithBudget } from './pyramid.js';
@@ -90,9 +91,63 @@ function day(ts: number): string {
   return new Date(ts).toISOString().slice(0, 10);
 }
 
+/**
+ * What one agent sees of the shared store. Every model is shared except self:
+ * the agent's own self model (`self:<agent>` in the store) reads and writes as
+ * plain `self`, and other agents' self models don't exist as far as it can
+ * tell. Tool handlers go through this for every model name in or out.
+ */
+export class AgentScope {
+  readonly selfName: string;
+  constructor(readonly memory: MemoryDO, readonly agent: string) {
+    this.selfName = selfModelName(agent);
+  }
+
+  private visible(name: string): boolean {
+    return !isSelfModel(name) || name === this.selfName;
+  }
+
+  /** A name as the agent writes it → the store's name. `self` is the agent's own. */
+  toStore(name: string): string {
+    return normName(name) === 'self' ? this.selfName : name;
+  }
+
+  /** A store name → as the agent sees it. */
+  toShow(name: string): string {
+    return name === this.selfName ? 'self' : name;
+  }
+
+  /** A name the agent may not use: another agent's self, or a new name that looks like a self. */
+  offLimits(name: string): boolean {
+    const stored = this.toStore(name);
+    return stored !== this.selfName && (isSelfModel(stored) || name.toLowerCase().startsWith('self:'));
+  }
+
+  /** The models this agent sees, its own self shown as `self`. */
+  models(includeArchived = false): ModelRow[] {
+    return this.memory.listModels(includeArchived).filter(m => this.visible(m.name)).map(m => ({ ...m, name: this.toShow(m.name) }));
+  }
+
+  /** Resolve names as the agent wrote them to store names, among the models it can see. */
+  resolve(names: string[]): { resolved: string[]; unknown: string[] } {
+    const others = this.memory.listModels().filter(m => !isSelfModel(m.name));
+    const resolved: string[] = [];
+    const unknown: string[] = [];
+    for (const n of names) {
+      if (normName(n) === 'self') { if (!resolved.includes(this.selfName)) resolved.push(this.selfName); continue; }
+      if (this.offLimits(n)) { unknown.push(n); continue; }
+      const r = this.memory.resolveModelNames([n], others);
+      for (const hit of r.resolved) if (!resolved.includes(hit)) resolved.push(hit);
+      unknown.push(...r.unknown);
+    }
+    return { resolved, unknown };
+  }
+}
+
 /** The self-portrait block for load_memory and load_model("self"). */
-function formatPortrait(memory: MemoryDO): string {
-  const versions = memory.listPortraitVersions(PORTRAIT_RECENT_EDITS + 1);
+function formatPortrait(scope: AgentScope): string {
+  const memory = scope.memory;
+  const versions = memory.listPortraitVersions(PORTRAIT_RECENT_EDITS + 1, scope.agent);
   const current = versions[0];
   if (!current) {
     return '# Your self-portrait\n_You haven\'t written one yet. When you have a moment: load_model("self"), recall what you need, and write it with edit_self (empty old_text). First person, who you are rather than what happened._';
@@ -106,7 +161,7 @@ interface ToolDef {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
-  handler: (memory: MemoryDO, args: Record<string, unknown>) => Promise<string>;
+  handler: (memory: MemoryDO, args: Record<string, unknown>, scope: AgentScope) => Promise<string>;
 }
 
 const TOOLS: ToolDef[] = [
@@ -130,7 +185,7 @@ const TOOLS: ToolDef[] = [
       },
       required: ['text', 'models'],
     },
-    handler: async (memory, args) => {
+    handler: async (memory, args, scope) => {
       const text = String(args.text ?? '').trim();
       const models = Array.isArray(args.models) ? args.models.map(String).map(s => s.trim()).filter(Boolean) : [];
       if (!text) return 'No observation text provided.';
@@ -145,9 +200,9 @@ const TOOLS: ToolDef[] = [
       // Separator/case variants resolve to canonical names; a genuine miss gets
       // near-match suggestions BEFORE the create_model hint, so a typo doesn't
       // grow a duplicate model.
-      const { resolved, unknown: unresolved } = memory.resolveModelNames(models);
+      const { resolved, unknown: unresolved } = scope.resolve(models);
       if (unresolved.length > 0) {
-        const allNames = memory.listModels().map(m => m.name);
+        const allNames = scope.models().map(m => m.name);
         const lines = unresolved.map(n => {
           const near = nearMatches(n, allNames);
           return `Unknown model "${n}".${near.length > 0 ? ` Did you mean: ${near.join(', ')}?` : ''}`;
@@ -160,7 +215,7 @@ const TOOLS: ToolDef[] = [
       }
       if (res.deduped) return 'Skipped as duplicate of a recent observation.';
       memory.background(memory.maybeResummarize(res.tagged));
-      let out = `Recorded against: ${res.tagged.join(', ')}.`;
+      let out = `Recorded against: ${res.tagged.map(n => scope.toShow(n)).join(', ')}.`;
       // Defrag hint — nudge the agent to declutter when the index fragments.
       const frag = memory.computeFragmentation();
       if (frag.fragmented) {
@@ -199,12 +254,12 @@ const TOOLS: ToolDef[] = [
       },
       required: ['old_text', 'new_text', 'why'],
     },
-    handler: async (memory, args) => {
+    handler: async (memory, args, scope) => {
       const oldText = String(args.old_text ?? '');
       const newText = String(args.new_text ?? '');
       const why = String(args.why ?? '').trim();
       if (!why) return badArgsError(args, 'Pass "why": one line on what changed or what prompted the edit.');
-      const current = memory.getSelfPortrait()?.text ?? '';
+      const current = memory.getSelfPortrait(scope.agent)?.text ?? '';
       let next: string;
       if (oldText.trim() === '') {
         if (!newText.trim()) return 'Nothing to write: old_text and new_text are both empty.';
@@ -220,14 +275,14 @@ const TOOLS: ToolDef[] = [
       if (next.length > PORTRAIT_MAX_CHARS) {
         return `That edit would make the portrait ${next.length} characters, over the ${PORTRAIT_MAX_CHARS} cap. Replace or cut something instead of adding. Nothing was changed.`;
       }
-      const version = memory.saveSelfPortrait(next, why);
+      const version = memory.saveSelfPortrait(next, why, scope.agent);
       const clip = (t: string) => (t.length > 400 ? `${t.slice(0, 400)}…` : t);
       const note = !current
         ? `I wrote my first self-portrait (v${version}). Why: ${why}`
         : `I edited my self-portrait (v${version}) because ${why}.${oldText.trim() ? ` Was: "${clip(oldText.trim())}"` : ''}${newText.trim() ? ` Now: "${clip(newText.trim())}"` : ' (removed)'}`;
       let embedding: number[] | undefined;
       try { embedding = await memory.embed(note); } catch { /* store without vector */ }
-      memory.addObservation(note, ['self'], 'self-edit', embedding);
+      memory.addObservation(note, [scope.selfName], 'self-edit', embedding);
       return `Saved as version ${version} (${next.length}/${PORTRAIT_MAX_CHARS} characters).`;
     },
   },
@@ -243,11 +298,12 @@ const TOOLS: ToolDef[] = [
       },
       required: ['name', 'description'],
     },
-    handler: async (memory, args) => {
+    handler: async (memory, args, scope) => {
       const name = String(args.name ?? '').trim();
       const description = String(args.description ?? '').trim();
       if (!name || !description) return 'Both name and description are required.';
-      memory.createModel(name, description);
+      if (scope.offLimits(name)) return `"${name}" is reserved: names starting with "self:" belong to agents' self models. Pick another name.`;
+      memory.createModel(scope.toStore(name), description);
       return `Model "${name}" ready.`;
     },
   },
@@ -263,25 +319,28 @@ const TOOLS: ToolDef[] = [
       },
       required: ['name', 'description'],
     },
-    handler: async (memory, args) => {
+    handler: async (memory, args, scope) => {
       const name = String(args.name ?? '').trim();
       const description = String(args.description ?? '').trim();
       if (!name || !description) return 'Both name and description are required.';
-      const ok = memory.updateModelDescription(name, description);
+      const ok = !scope.offLimits(name) && memory.updateModelDescription(scope.toStore(name), description);
       return ok ? `Updated description for "${name}".` : `No model named "${name}". Call create_model if you intended to create it.`;
     },
   },
   {
     name: 'archive_model',
     description:
-      'Archive a stale, empty, or tangent model — drops it from the index and freezes its observations (reversible, no hard delete). Use during reflection when a model has outlived its usefulness. The five seed models (self, user, system, world, memory) are protected and cannot be archived.',
+      'Archive a stale, empty, or tangent model — drops it from the index and freezes its observations (reversible, no hard delete). Use during reflection when a model has outlived its usefulness. The seed models (self, user, system, world, memory) are protected and cannot be archived.',
     inputSchema: {
       type: 'object',
       properties: { name: { type: 'string', description: 'Model to archive.' } },
       required: ['name'],
     },
-    handler: async (memory, args) => {
-      const r = memory.archiveModel(String(args.name ?? '').trim());
+    handler: async (memory, args, scope) => {
+      const name = String(args.name ?? '').trim();
+      if (scope.offLimits(name)) return `No model named "${name}".`;
+      const r = memory.archiveModel(scope.toStore(name));
+      if (!r.ok && r.reason) return r.reason.replaceAll(scope.selfName, 'self');
       return r.ok ? `Archived "${args.name}".` : r.reason!;
     },
   },
@@ -297,8 +356,13 @@ const TOOLS: ToolDef[] = [
       },
       required: ['old_name', 'new_name'],
     },
-    handler: async (memory, args) => {
-      const r = memory.renameModel(String(args.old_name ?? '').trim(), String(args.new_name ?? '').trim());
+    handler: async (memory, args, scope) => {
+      const oldName = String(args.old_name ?? '').trim();
+      const newName = String(args.new_name ?? '').trim();
+      if (scope.offLimits(oldName)) return `No model named "${oldName}".`;
+      if (normName(newName) === 'self' || newName.toLowerCase().startsWith('self:')) return `"${newName}" is reserved for agents' self models. Pick another name.`;
+      const r = memory.renameModel(scope.toStore(oldName), newName);
+      if (!r.ok && r.reason) return r.reason.replaceAll(scope.selfName, 'self');
       return r.ok ? `Renamed "${args.old_name}" → "${args.new_name}".` : r.reason!;
     },
   },
@@ -315,12 +379,16 @@ const TOOLS: ToolDef[] = [
       },
       required: ['source', 'into', 'synthesis'],
     },
-    handler: async (memory, args) => {
+    handler: async (memory, args, scope) => {
       const synthesis = String(args.synthesis ?? '').trim();
       if (!synthesis) return 'Provide a synthesis of what the source model held.';
+      const source = String(args.source ?? '').trim();
+      const into = String(args.into ?? '').trim();
+      for (const n of [source, into]) if (scope.offLimits(n)) return `No model named "${n}".`;
       let embedding: number[] | undefined;
       try { embedding = await memory.embed(synthesis); } catch { /* store without vector */ }
-      const r = memory.foldModel(String(args.source ?? '').trim(), String(args.into ?? '').trim(), synthesis, embedding);
+      const r = memory.foldModel(scope.toStore(source), scope.toStore(into), synthesis, embedding);
+      if (!r.ok && r.reason) return r.reason.replaceAll(scope.selfName, 'self');
       return r.ok ? `Folded "${args.source}" into "${args.into}" and archived the source.` : r.reason!;
     },
   },
@@ -335,13 +403,13 @@ const TOOLS: ToolDef[] = [
       },
       required: ['query'],
     },
-    handler: async (memory, args) => {
+    handler: async (memory, args, scope) => {
       const query = String(args.query ?? '').trim();
       if (!query) return 'Provide a query.';
       let qv: number[];
       try { qv = await memory.embed(query); }
       catch (e) { console.error('[recall] embed failed:', e); return 'Recall is temporarily unavailable (embedding error). Try again shortly.'; }
-      return formatRecall(memory.searchObservations(qv, RECALL_LIMIT, 0.3), memory.getTimezone());
+      return formatRecall(memory.searchObservations(qv, RECALL_LIMIT, 0.3, true, scope.agent), memory.getTimezone());
     },
   },
   {
@@ -349,10 +417,10 @@ const TOOLS: ToolDef[] = [
     description:
       'The entry point to memory — call at the start of every conversation, before anything else. Returns the model index (every mental model with its description) and recent notes (continuity across conversations). It loads no memories by itself: read the index, pick every model relevant to the conversation, and call load_model once per model (in parallel is fine). Loading memory always takes both steps.',
     inputSchema: { type: 'object', properties: {} },
-    handler: async (memory) => {
+    handler: async (memory, _args, scope) => {
       const tz = memory.getTimezone();
-      const blocks: string[] = [formatPortrait(memory), formatModelIndex(memory.listModels(), memory.modelActivity(), tz)];
-      const recent = formatRecentNotes(memory.recentObservations(RECENT_NOTES_COUNT), 6000, tz);
+      const blocks: string[] = [formatPortrait(scope), formatModelIndex(scope.models(), memory.modelActivity(), tz)];
+      const recent = formatRecentNotes(memory.recentObservations(RECENT_NOTES_COUNT, scope.agent), 6000, tz);
       if (recent) blocks.push(`# Recent notes\n_Newest first — continuity across recent conversations._\n\n${recent}`);
       blocks.push(`_Dates and times are local to the user, currently ${tz} (it is ${localStamp(Date.now(), tz)} there); call set_timezone if they've moved. This is the map, not the memory — nothing is loaded yet. Pick every model relevant to this conversation and call \`load_model\` for each one (parallel calls are fine)._`);
       return blocks.filter(Boolean).join('\n\n');
@@ -372,14 +440,14 @@ const TOOLS: ToolDef[] = [
       },
       required: ['name'],
     },
-    handler: async (memory, args) => {
+    handler: async (memory, args, scope) => {
       const name = typeof args.name === 'string' ? args.name.trim() : '';
       if (!name) return badArgsError(args, 'Pass "name": a model name from the model index (load_memory shows it).');
       const models = memory.listModels();
       // Separator/case-insensitive resolution: "yael-finer" must find "yaelfiner".
-      const { resolved } = memory.resolveModelNames([name]);
+      const { resolved } = scope.resolve([name]);
       if (resolved.length === 0) {
-        const near = nearMatches(name, models.map(m => m.name));
+        const near = nearMatches(name, scope.models().map(m => m.name));
         return `No model named "${name}".${near.length > 0 ? ` Closest by name: ${near.join(', ')}.` : ''}\nModel names must match the index — call load_memory to see it.`;
       }
       const model = models.find(m => m.name === resolved[0])!;
@@ -393,8 +461,10 @@ const TOOLS: ToolDef[] = [
       // Loading is also a growth trigger: catch up any pending tier-0 batches
       // or rollups in the background (bounded; a no-op when nothing's pending).
       memory.background(memory.maybeResummarize([model.name]));
-      const portrait = model.name === 'self' ? `${formatPortrait(memory)}\n\n` : '';
-      return `${portrait}# Loaded model\n\n${formatModelView(model, conf, view.summaries, view.observations, Date.now(), memory.getTimezone())}`;
+      const isSelf = model.name === scope.selfName;
+      const portrait = isSelf ? `${formatPortrait(scope)}\n\n` : '';
+      const shown = isSelf ? { ...model, name: 'self' } : model;
+      return `${portrait}# Loaded model\n\n${formatModelView(shown, conf, view.summaries, view.observations, Date.now(), memory.getTimezone())}`;
     },
   },
   {
@@ -424,7 +494,7 @@ function rpcError(id: string | number | null | undefined, code: number, message:
   return { jsonrpc: '2.0', id: id ?? null, error: { code, message } };
 }
 
-async function dispatch(memory: MemoryDO, req: JsonRpcRequest): Promise<object | null> {
+async function dispatch(scope: AgentScope, req: JsonRpcRequest): Promise<object | null> {
   switch (req.method) {
     case 'initialize':
       return rpcResult(req.id, {
@@ -453,7 +523,7 @@ async function dispatch(memory: MemoryDO, req: JsonRpcRequest): Promise<object |
       if (!tool) return rpcError(req.id, -32602, `Unknown tool: ${name}`);
       const t0 = Date.now();
       try {
-        const text = await tool.handler(memory, args);
+        const text = await tool.handler(scope.memory, args, scope);
         const ms = Date.now() - t0;
         if (ms > 2000) console.log('tool:slow', { tool: name, ms });
         return rpcResult(req.id, { content: [{ type: 'text', text }] });
@@ -475,7 +545,8 @@ async function dispatch(memory: MemoryDO, req: JsonRpcRequest): Promise<object |
  * a batch. Embedding and synthesis run through the DO's `env.AI` binding — no
  * API key to forward, dev or prod.
  */
-export async function handleMcpRequest(memory: MemoryDO, request: Request): Promise<Response> {
+export async function handleMcpRequest(memory: MemoryDO, request: Request, agent: string): Promise<Response> {
+  const scope = new AgentScope(memory, agent);
   if (request.method !== 'POST') {
     return new Response('MCP endpoint expects POST', { status: 405 });
   }
@@ -489,11 +560,11 @@ export async function handleMcpRequest(memory: MemoryDO, request: Request): Prom
 
   // Batch or single.
   if (Array.isArray(body)) {
-    const responses = (await Promise.all(body.map(r => dispatch(memory, r as JsonRpcRequest)))).filter(Boolean);
+    const responses = (await Promise.all(body.map(r => dispatch(scope, r as JsonRpcRequest)))).filter(Boolean);
     return responses.length === 0 ? new Response(null, { status: 202 }) : Response.json(responses);
   }
 
-  const response = await dispatch(memory, body as JsonRpcRequest);
+  const response = await dispatch(scope, body as JsonRpcRequest);
   return response === null ? new Response(null, { status: 202 }) : Response.json(response);
 }
 
