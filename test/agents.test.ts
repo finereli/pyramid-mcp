@@ -97,8 +97,7 @@ describe('timestamped import', () => {
     const u = user();
     const stub = env.MEMORY_DO.get(env.MEMORY_DO.idFromName(u));
     const when = Date.UTC(2026, 9, 3, 21, 30);
-    await stub.ensureSelfModel('reader');
-    await stub.bulkLoad([{ name: 'book-altneuland', description: 'Reading Altneuland' }], [
+    await stub.bulkLoad([{ name: 'book-altneuland', description: 'Reading Altneuland' }, { name: 'self:reader', description: 'ignored' }], [
       { text: 'Eli read the opening of Altneuland.', timestamp: when, models: ['book-altneuland', 'user'], tz: 'Asia/Jerusalem', source: 'import' },
       { text: 'I found I like reading Herzl with him.', timestamp: when + 1, models: ['self:reader'], source: 'import' },
     ]);
@@ -108,5 +107,6 @@ describe('timestamped import', () => {
     expect(o!.tz).toBe('Asia/Jerusalem');
     expect(o!.source).toBe('import');
     expect(await call(u, 'reader', 'load_model', { name: 'self' })).toContain('I like reading Herzl');
+    expect((await stub.getModel('self:reader'))?.isSeed).toBe(true);
   });
 });

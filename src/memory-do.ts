@@ -470,7 +470,11 @@ export class MemoryDO extends DurableObject<Env> {
     models: Array<{ name: string; description: string }>,
     observations: Array<{ text: string; timestamp: number; models: string[]; embedding?: number[]; tz?: string; source?: string }>,
   ): { models: number; observations: number; tags: number } {
-    for (const m of models) this.createModel(m.name, m.description);
+    // An agent's self model is a seed, created the way the agent's first call creates it.
+    for (const m of models) {
+      if (m.name.startsWith('self:')) this.ensureSelfModel(m.name.slice('self:'.length));
+      else this.createModel(m.name, m.description);
+    }
     const idByName = new Map(this.listModels(true).map(m => [m.name, m.id]));
     let oCount = 0, tCount = 0;
     for (const o of observations) {
