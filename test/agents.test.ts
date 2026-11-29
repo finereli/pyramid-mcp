@@ -91,3 +91,22 @@ describe('agents: one pyramid, a self each', () => {
     expect(await call(u, 'reader', 'load_memory', {})).not.toContain('Pre-agent me.');
   });
 });
+
+describe('timestamped import', () => {
+  it('keeps the original date, timezone and source, and can write into an agent\'s self', async () => {
+    const u = user();
+    const stub = env.MEMORY_DO.get(env.MEMORY_DO.idFromName(u));
+    const when = Date.UTC(2026, 9, 3, 21, 30);
+    await stub.ensureSelfModel('reader');
+    await stub.bulkLoad([{ name: 'book-altneuland', description: 'Reading Altneuland' }], [
+      { text: 'Eli read the opening of Altneuland.', timestamp: when, models: ['book-altneuland', 'user'], tz: 'Asia/Jerusalem', source: 'import' },
+      { text: 'I found I like reading Herzl with him.', timestamp: when + 1, models: ['self:reader'], source: 'import' },
+    ]);
+    const [o] = await stub.recentObservations(1, 'coder');
+    expect(o!.text).toBe('Eli read the opening of Altneuland.');
+    expect(o!.timestamp).toBe(when);
+    expect(o!.tz).toBe('Asia/Jerusalem');
+    expect(o!.source).toBe('import');
+    expect(await call(u, 'reader', 'load_model', { name: 'self' })).toContain('I like reading Herzl');
+  });
+});

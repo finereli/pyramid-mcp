@@ -458,13 +458,17 @@ export class MemoryDO extends DurableObject<Env> {
   }
 
   /**
-   * Bulk import for seeding/migration. Preserves each observation's ORIGINAL
-   * timestamp (unlike addObservation, which stamps now) and skips dedup. Upserts
-   * models, inserts observations with normalized embeddings, and applies tags.
+   * Bulk import for seeding/migration (admin only). Preserves each observation's
+   * ORIGINAL timestamp (unlike addObservation, which stamps now) and skips dedup.
+   * Upserts models, inserts observations with normalized embeddings, and applies
+   * tags. Model names are store names: an agent's self is `self:<agent>`.
+   * `tz` is the timezone the note was written in (its local dates depend on it);
+   * `source` marks where it came from (e.g. 'import'). Notes without an
+   * embedding get one from /admin/reembed.
    */
   bulkLoad(
     models: Array<{ name: string; description: string }>,
-    observations: Array<{ text: string; timestamp: number; models: string[]; embedding?: number[] }>,
+    observations: Array<{ text: string; timestamp: number; models: string[]; embedding?: number[]; tz?: string; source?: string }>,
   ): { models: number; observations: number; tags: number } {
     for (const m of models) this.createModel(m.name, m.description);
     const idByName = new Map(this.listModels(true).map(m => [m.name, m.id]));
@@ -472,7 +476,7 @@ export class MemoryDO extends DurableObject<Env> {
     for (const o of observations) {
       const id = crypto.randomUUID();
       const blob = o.embedding ? floatsToBlob(normalizeVec(o.embedding)) : null;
-      this.sql.exec('INSERT INTO observations (id, text, timestamp, source, embedding) VALUES (?, ?, ?, ?, ?)', id, o.text, o.timestamp, 'direct', blob);
+      this.sql.exec('INSERT INTO observations (id, text, timestamp, source, embedding, tz) VALUES (?, ?, ?, ?, ?, ?)', id, o.text, o.timestamp, o.source ?? 'direct', blob, o.tz ?? null);
       oCount++;
       for (const name of o.models) {
         const mid = idByName.get(name);

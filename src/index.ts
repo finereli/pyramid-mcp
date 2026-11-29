@@ -8,13 +8,26 @@
  *     The authenticated principal keys the per-user MemoryDO. Embedding and
  *     synthesis run on Workers AI (env.AI) — no per-user key. See SETUP.md.
  */
+import { WorkerEntrypoint } from 'cloudflare:workers';
 import { OAuthProvider } from '@cloudflare/workers-oauth-provider';
 import type { OAuthHelpers } from '@cloudflare/workers-oauth-provider';
 import { MemoryDO } from './memory-do.js';
 import { devHandler, adminHandler } from './dev-handler.js';
 import { googleAuthHandler, mcpApiHandler } from './oauth.js';
+import { apiHandler } from './api.js';
 
 export { MemoryDO };
+
+/**
+ * The API for Eli's apps (api.ts), reached only through a service binding:
+ *   "services": [{ "binding": "PYRAMID", "service": "pyramid-mcp", "entrypoint": "PyramidApi" }]
+ * then env.PYRAMID.fetch('https://pyramid/api', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body }).
+ */
+export class PyramidApi extends WorkerEntrypoint<Env> {
+  override fetch(request: Request): Promise<Response> {
+    return apiHandler(request, this.env);
+  }
+}
 
 export interface Env {
   MEMORY_DO: DurableObjectNamespace<MemoryDO>;
