@@ -25,9 +25,10 @@ export const AGENTS: Readonly<Record<string, string>> = {
 
 export type Verify = (request: Request) => Promise<LoginClaims | null>;
 
-const verifyAgentToken: Verify = (request) => verifyLogin(request, { audience: Object.keys(AGENTS) });
+// LOGIN_ISSUER: a stand-in login service, for local tests only (unset in production).
+const verifyAgentToken = (env: Env): Verify => (request) => verifyLogin(request, { audience: Object.keys(AGENTS), issuer: env.LOGIN_ISSUER || undefined });
 
-export async function apiHandler(request: Request, env: Env, verify: Verify = verifyAgentToken): Promise<Response> {
+export async function apiHandler(request: Request, env: Env, verify: Verify = verifyAgentToken(env)): Promise<Response> {
   if (request.method !== 'POST') return new Response('POST JSON-RPC', { status: 405 });
   const user = await verify(request);
   const agent = user ? AGENTS[user.aud] : undefined;

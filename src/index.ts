@@ -38,6 +38,7 @@ export interface Env {
   GOOGLE_CLIENT_SECRET: string;
   DEV_AUTH?: string;
   ADMIN_TOKEN?: string;
+  LOGIN_ISSUER?: string; // a stand-in login service, for local tests only
 }
 
 // Single-user server — no reason to force a monthly re-auth. The library's
