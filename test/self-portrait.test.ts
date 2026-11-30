@@ -36,8 +36,8 @@ describe('self-portrait (edit_self)', () => {
     const view = await call(u, 'load_model', { name: 'self' });
     expect(view).toContain('I like small tools.\n\nI write short answers.');
     expect(view).not.toContain('long answers.\n');
-    // The edit is also a note on self, with what changed and why.
-    expect(view).toContain('I edited my self-portrait (v2) because Eli asked for specific questions');
+    // The portrait lists its edits with why (the edit's own note stays in the store, out of the view).
+    expect(view).toContain('Eli asked for specific questions over long reviews');
   });
 
   it('refuses a missing quote, an ambiguous quote, and an edit over the cap, changing nothing', async () => {
@@ -62,5 +62,38 @@ describe('self-portrait (edit_self)', () => {
     const usr = st.perModel.find((m: { name: string }) => m.name === 'user')!;
     expect(self.summaries).toBe(0);
     expect(usr.summaries).toBeGreaterThan(0);
+  });
+});
+
+describe('self view: the portrait, then the notes since it (2026-11-30)', () => {
+  it('shows every self note since the portrait was last edited, hints past 15, and keeps older notes out of the view but in the store', async () => {
+    const u = user();
+    for (let i = 0; i < 3; i++) await call(u, 'record_observation', { text: `Old self note ${i} ${crypto.randomUUID()}`, models: ['self'] });
+    await call(u, 'edit_self', { old_text: '', new_text: 'I am a test agent.', why: 'first' });
+    await new Promise(r => setTimeout(r, 5));
+    for (let i = 0; i < 16; i++) await call(u, 'record_observation', { text: `New self note ${i} ${crypto.randomUUID()}`, models: ['self'] });
+    const view = await call(u, 'load_model', { name: 'self' });
+    expect(view).toContain('I am a test agent.');
+    expect(view).toContain('16 self notes since your portrait was last edited');
+    expect(view).toContain('Portrait hint:');
+    expect(view).toContain('New self note 0 ');
+    expect(view).toContain('New self note 15 ');
+    expect(view).not.toContain('Old self note');
+    expect(await call(u, 'recall', { query: 'Old self note 1', recency: 0 })).toBeTruthy();
+  });
+
+  it('without a portrait, every self note is new, with the hint past 15', async () => {
+    const u = user();
+    for (let i = 0; i < 2; i++) await call(u, 'record_observation', { text: `Self note ${i} ${crypto.randomUUID()}`, models: ['self'] });
+    const view = await call(u, 'load_model', { name: 'self' });
+    expect(view).toContain('2 self notes so far (you have no portrait yet)');
+    expect(view).not.toContain('Portrait hint:');
+  });
+
+  it('the admin route writes an agent\'s portrait', async () => {
+    const u = user();
+    const stub = env.MEMORY_DO.get(env.MEMORY_DO.idFromName(u));
+    expect(await stub.writePortrait('reader', 'I read with Eli.', 'first portrait, written on Sonnet')).toBeGreaterThan(0);
+    expect((await stub.getSelfPortrait('reader'))?.text).toBe('I read with Eli.');
   });
 });

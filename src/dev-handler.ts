@@ -68,6 +68,15 @@ export async function adminHandler(request: Request, env: Env): Promise<Response
     return Response.json(await stubFor(userId).advanceAll({ model, maxCalls: maxCalls ?? 10 }));
   }
 
+  // Write an agent's self-portrait from outside a conversation: a new version
+  // (every version is kept) and a note on its self. For seeding a portrait the
+  // agent wrote elsewhere, with the person's go.
+  if (url.pathname === '/admin/portrait' && request.method === 'POST') {
+    const { userId, agent, text, why } = (await request.json()) as { userId?: string; agent?: string; text?: string; why?: string };
+    if (!userId || !agent || !text?.trim() || !why?.trim()) return new Response('userId + agent + text + why (body) required', { status: 400 });
+    return Response.json({ version: await stubFor(userId).writePortrait(agent, text.trim(), why.trim()) });
+  }
+
   // Read-only — inspect a user's DO (counts + embedding dimension) before a migration.
   if (url.pathname === '/admin/stats' && request.method === 'POST') {
     const { userId } = (await request.json()) as { userId?: string };

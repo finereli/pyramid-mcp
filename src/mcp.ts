@@ -162,6 +162,34 @@ function formatPortrait(scope: AgentScope): string {
   return `# Your self-portrait\n_Written and edited only by you (edit_self). Version ${current.id}, last edited ${localDate(current.createdAt, tz)}._\n\n${current.text}\n\nRecent edits:\n${edits}`;
 }
 
+/**
+ * Self as the agent sees it (Eli, 2026-11-30): its portrait, then every self
+ * note since the portrait was last edited, not a fixed tail, so nothing new
+ * slips out of view before the portrait takes it in. Past SELF_NOTES_HINT of
+ * them, a hint to fold them into the portrait. Older notes stay in the store
+ * for recall; nothing is dropped. No summaries: self is never summarized.
+ */
+const SELF_NOTES_HINT = 15;
+function formatSelfView(scope: AgentScope, modelId: string, shown: ModelRow, conf: { obsCount: number; earliest: number | null; latest: number | null }, now: number): string {
+  const memory = scope.memory;
+  const tz = memory.getTimezone();
+  const current = memory.getSelfPortrait(scope.agent);
+  const notes = memory.selfNotesSince(modelId, current?.createdAt ?? 0);
+  // Newest first into the budget, then back to oldest first.
+  const kept: typeof notes = [];
+  let chars = 0;
+  for (let i = notes.length - 1; i >= 0; i--) {
+    if (kept.length && chars + notes[i]!.text.length > MODEL_VIEW_BUDGET_CHARS) break;
+    kept.push(notes[i]!);
+    chars += notes[i]!.text.length;
+  }
+  kept.reverse();
+  const since = current ? `since your portrait was last edited (${localDate(current.createdAt, tz)})` : 'so far (you have no portrait yet)';
+  const lines = [`_${notes.length} self note${notes.length === 1 ? '' : 's'} ${since}${kept.length < notes.length ? `; the newest ${kept.length} are below, recall reaches the rest` : ''}._`];
+  if (notes.length > SELF_NOTES_HINT) lines.push(`_Portrait hint: that's more than ${SELF_NOTES_HINT}. When you have a moment, fold what has changed into your portrait with edit_self._`);
+  return `${formatPortrait(scope)}\n\n# Loaded model\n\n${formatModelView(shown, conf, [], kept, now, tz)}\n\n${lines.join('\n')}`;
+}
+
 interface ToolDef {
   name: string;
   description: string;
@@ -484,15 +512,15 @@ const TOOLS: ToolDef[] = [
       // unsummarized tail partition the model's history exactly; the ramp
       // adds the newest covered tiles so the recent past never goes flat
       // at a batch boundary; a generous budget guards against a pathological model.
+      const isSelf = model.name === scope.selfName;
+      const shown = isSelf ? { ...model, name: 'self' } : model;
+      if (isSelf) return `${lead}${formatSelfView(scope, model.id, shown, conf, now)}\n\n${asOf}`;
       const raw = memory.listViewForModel(model.id, { ramp: RAMP_PER_TIER, verbatim: RAMP_VERBATIM, tailLimit: MODEL_VIEW_OBS });
       const view = renderWithBudget(raw.summaries, raw.observations, MODEL_VIEW_BUDGET_CHARS);
       // Loading is also a growth trigger: catch up any pending tier-0 batches
       // or rollups in the background (bounded; a no-op when nothing's pending).
       memory.background(memory.maybeResummarize([model.name]));
-      const isSelf = model.name === scope.selfName;
-      const portrait = isSelf ? `${formatPortrait(scope)}\n\n` : '';
-      const shown = isSelf ? { ...model, name: 'self' } : model;
-      return `${lead}${portrait}# Loaded model\n\n${formatModelView(shown, conf, view.summaries, view.observations, now, memory.getTimezone())}\n\n${asOf}`;
+      return `${lead}# Loaded model\n\n${formatModelView(shown, conf, view.summaries, view.observations, now, memory.getTimezone())}\n\n${asOf}`;
     },
   },
   {

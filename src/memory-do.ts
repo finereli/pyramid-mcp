@@ -986,6 +986,29 @@ export class MemoryDO extends DurableObject<Env> {
     return rows.map(toObservationRow);
   }
 
+  /**
+   * An agent's self notes recorded after `since` (ms; its portrait's last
+   * edit), oldest first, leaving out the notes the portrait edits themselves
+   * leave (the portrait shows its own edits). What load_model shows for self.
+   */
+  selfNotesSince(modelId: string, since: number): ObservationRow[] {
+    const rows = this.sql.exec(
+      `SELECT o.id, o.text, o.timestamp, o.source, o.tz FROM observations o JOIN observation_tags t ON t.observation_id = o.id
+       WHERE t.model_id = ? AND COALESCE(o.recorded_at, o.timestamp) > ? AND o.source != 'self-edit'
+       ORDER BY o.timestamp ASC, o.rowid ASC`,
+      modelId, since,
+    ).toArray() as Array<Record<string, unknown>>;
+    return rows.map(toObservationRow);
+  }
+
+  /** Write an agent's portrait from outside a conversation (admin): a new version, and a note on its self saying so. */
+  writePortrait(agent: string, text: string, why: string): number {
+    this.ensureSelfModel(agent);
+    const version = this.saveSelfPortrait(text, why, agent);
+    this.addObservation(`I wrote my self-portrait (v${version}). Why: ${why}`, [selfModelName(agent)], 'self-edit', undefined, agent);
+    return version;
+  }
+
   // ---------- Confidence / stats ----------
 
   getModelConfidence(modelId: string): { obsCount: number; earliest: number | null; latest: number | null } {
