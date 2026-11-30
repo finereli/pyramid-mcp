@@ -6,6 +6,7 @@
  */
 import type { Env } from './index.js';
 import { landingResponse } from './landing.js';
+import { RECALL_RECENCY, RECALL_SUMMARIES } from './mcp.js';
 
 export async function devHandler(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
@@ -85,11 +86,11 @@ export async function adminHandler(request: Request, env: Env): Promise<Response
   // Read-only — run a recall against a user's DO (verifies the full embed+search
   // path end-to-end, e.g. after a migration). Returns top matches.
   if (url.pathname === '/admin/recall' && request.method === 'POST') {
-    const { userId, query, limit } = (await request.json()) as { userId?: string; query?: string; limit?: number };
+    const { userId, query, limit, recency, summaries, agent } = (await request.json()) as { userId?: string; query?: string; limit?: number; recency?: number; summaries?: number; agent?: string };
     if (!userId || !query) return new Response('userId + query (body) required', { status: 400 });
     const stub = stubFor(userId);
     const qv = await stub.embed(query);
-    return Response.json(await stub.searchObservations(qv, limit ?? 8, 0.3));
+    return Response.json(await stub.searchObservations(qv, limit ?? 8, recency ?? RECALL_RECENCY, true, agent, summaries ?? RECALL_SUMMARIES));
   }
 
   // In-place migration — re-embed a batch of observations to the current model's

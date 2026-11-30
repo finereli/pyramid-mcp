@@ -511,20 +511,28 @@ export class MemoryDO extends DurableObject<Env> {
   }
 
   /**
-   * Brute-force cosine search over all embedded observations, blended with a
-   * 30-day-half-life recency penalty (lower score = better). Vectors are stored
-   * pre-normalized, so cosine similarity is a plain dot product. Fine for the
-   * single-DO scale we target; revisit with Vectorize only if it gets slow.
+   * Brute-force cosine search over all embedded observations and summaries
+   * (lower score = better). Vectors are stored pre-normalized, so cosine
+   * similarity is a plain dot product. Fine for the single-DO scale we target;
+   * revisit with Vectorize only if it gets slow.
+   *
+   * `timeWeight` blends in a 30-day-half-life age penalty: 0 ranks by meaning
+   * alone. It has to stay small: the whole spread between a close match and a
+   * loose one is about 0.2-0.3, so at 0.3 a note from months ago could never
+   * outrank last week's (found 2026-11-30, after the Slow Reader backfill).
+   * `summaryBoost` (0-1) shrinks summaries' scores by that fraction, favouring
+   * arcs over receipts.
    */
-  searchObservations(query: number[], limit = 20, timeWeight = 0.3, includeSummaries = true, agent?: string): ObservationMatch[] {
+  searchObservations(query: number[], limit = 20, timeWeight = 0.3, includeSummaries = true, agent?: string, summaryBoost = 0): ObservationMatch[] {
     const q = normalizeVec(query);
     const now = Date.now();
     const score = (v: ArrayBuffer, ts: number) => {
       const sim = dot(q, blobToFloats(v)); // both unit-length → cosine similarity
       return (1 - sim) * (1 - timeWeight) + computeTimePenalty(ts, now) * timeWeight;
     };
-    // Another agent's self is out of reach: its notes are skipped, and it has no
-    // summaries (self models are never summarized).
+    // Another agent's self is out of reach: its notes are skipped, and so are
+    // its summaries (self isn't summarized any more, but a self model can hold
+    // summaries from before, like self:coder's).
     const vis = this.visibleTo(agent);
     const obs = this.sql
       .exec(`SELECT o.id, o.text, o.timestamp, o.tz, o.embedding FROM observations o WHERE o.embedding IS NOT NULL AND ${vis.where}`, ...vis.args)
@@ -534,11 +542,13 @@ export class MemoryDO extends DurableObject<Env> {
     if (includeSummaries) {
       // Arcs, not just receipts: summaries are searchable too. Recency uses the
       // summary's end timestamp — the newest material it covers.
+      const own = agent ? selfModelName(agent) : null;
       const sums = this.sql
-        .exec('SELECT id, text, tier, start_timestamp, end_timestamp, obs_count, embedding FROM summaries WHERE embedding IS NOT NULL')
+        .exec(`SELECT s.id, s.text, s.tier, s.start_timestamp, s.end_timestamp, s.obs_count, s.embedding FROM summaries s JOIN models m ON m.id = s.model_id
+               WHERE s.embedding IS NOT NULL${own ? " AND NOT (m.name LIKE 'self:%' AND m.name != ?)" : ''}`, ...(own ? [own] : []))
         .toArray() as Array<{ id: string; text: string; tier: number; start_timestamp: number; end_timestamp: number; obs_count: number | null; embedding: ArrayBuffer }>;
       for (const s of sums) {
-        scored.push({ id: s.id, text: s.text, timestamp: s.end_timestamp, score: score(s.embedding, s.end_timestamp), kind: 'summary', tier: s.tier, startTimestamp: s.start_timestamp, obsCount: s.obs_count ?? 0 });
+        scored.push({ id: s.id, text: s.text, timestamp: s.end_timestamp, score: score(s.embedding, s.end_timestamp) * (1 - summaryBoost), kind: 'summary', tier: s.tier, startTimestamp: s.start_timestamp, obsCount: s.obs_count ?? 0 });
       }
     }
     scored.sort((a, b) => a.score - b.score);

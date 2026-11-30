@@ -121,7 +121,7 @@ Conversation start is driven by the MCP server `instructions` field (call `load_
 
 ### 6.2 recall
 
-Brute-force cosine over observations and summaries, blended with a 30-day-half-life recency penalty (summaries use their end timestamp). Results labeled: observations `[date]`, summaries `[start–end · summary tier T]`. Observations are receipts, summaries are arcs. The agent synthesizes; recall returns raw.
+Brute-force cosine over observations and summaries, blended with a 30-day-half-life recency penalty (summaries use their end timestamp). The blend is light by default (recency 0.05; summaries favoured by 0.1) and both are arguments to recall: at the original 0.3, notes older than a few weeks could never outrank recent ones (found 2026-11-30, after the Slow Reader backfill: 0 of 15 results before November for queries about June books, 15 of 15 on topic at 0.05). Results labeled: observations `[date]`, summaries `[start–end · summary tier T]`. Observations are receipts, summaries are arcs. The agent synthesizes; recall returns raw.
 
 ### 6.3 Retrospective significance
 

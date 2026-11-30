@@ -15,6 +15,9 @@ import { formatRecall, formatRecentNotes, formatModelView, formatModelIndex } fr
 import { renderWithBudget } from './pyramid.js';
 
 const RECALL_LIMIT = 15;
+/** Recall's defaults: a light lean toward recent notes and toward summaries. See searchObservations. */
+export const RECALL_RECENCY = 0.05;
+export const RECALL_SUMMARIES = 0.1;
 const RECENT_NOTES_COUNT = 30;
 const MODEL_VIEW_OBS = 15;
 /** Resolution ramp: newest covered summaries shown per lower tier, and newest observations always shown verbatim. */
@@ -395,11 +398,13 @@ const TOOLS: ToolDef[] = [
   {
     name: 'recall',
     description:
-      'Search memory for specific facts, details, or context. Use this to verify names, dates, numbers, client details, or any specific information before stating it as fact — and to fill in anything a loaded model view left out. Returns raw matches (most relevant first, recency-weighted): observations are receipts, summaries (labeled with their date range and tier) are arcs. Synthesize them yourself rather than echoing them verbatim.',
+      'Search memory for specific facts, details, or context. Use this to verify names, dates, numbers, client details, or any specific information before stating it as fact — and to fill in anything a loaded model view left out. Returns raw matches (most relevant first, with a light lean toward recent notes and toward summaries): observations are receipts, summaries (labeled with their date range and tier) are arcs. Synthesize them yourself rather than echoing them verbatim. If you expected something and it didn\'t come up, search again with different weights before concluding it isn\'t there: recency 0 treats every date alike (for older material), summaries 0 favours raw notes (for exact words), and summaries near 1 favours arcs (for the shape of a period).',
     inputSchema: {
       type: 'object',
       properties: {
         query: { type: 'string', description: 'What you want to recall — a question or topic. Be specific.' },
+        recency: { type: 'number', minimum: 0, maximum: 1, description: `How much to favour recent notes, 0 to 1. Default ${RECALL_RECENCY}. 0 ranks by meaning alone, whatever the date.` },
+        summaries: { type: 'number', minimum: 0, maximum: 1, description: `How much to favour summaries over raw notes, 0 to 1. Default ${RECALL_SUMMARIES}. 0 treats them alike.` },
       },
       required: ['query'],
     },
@@ -409,7 +414,8 @@ const TOOLS: ToolDef[] = [
       let qv: number[];
       try { qv = await memory.embed(query); }
       catch (e) { console.error('[recall] embed failed:', e); return 'Recall is temporarily unavailable (embedding error). Try again shortly.'; }
-      return formatRecall(memory.searchObservations(qv, RECALL_LIMIT, 0.3, true, scope.agent), memory.getTimezone());
+      const weight = (v: unknown, dflt: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : dflt);
+      return formatRecall(memory.searchObservations(qv, RECALL_LIMIT, weight(args.recency, RECALL_RECENCY), true, scope.agent, weight(args.summaries, RECALL_SUMMARIES)), memory.getTimezone());
     },
   },
   {

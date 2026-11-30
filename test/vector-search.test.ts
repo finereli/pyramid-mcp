@@ -49,3 +49,44 @@ describe('in-DO cosine search', () => {
     }
   });
 });
+
+describe('recall weights (2026-11-30)', () => {
+  const DAY = 86_400_000;
+  it('at the default recency an exact match from months ago beats a loose one from today; at 0.3 it did not', async () => {
+    const u = freshUser();
+    const now = Date.now();
+    await u.bulkLoad([], [
+      { text: 'exact, from June', timestamp: now - 170 * DAY, models: ['world'], embedding: [1, 0, 0, 0] },
+      { text: 'loose, from today', timestamp: now, models: ['world'], embedding: [0.8, 0.6, 0, 0] },
+    ]);
+    expect((await u.searchObservations([1, 0, 0, 0], 2, 0.3))[0]!.text).toBe('loose, from today');
+    expect((await u.searchObservations([1, 0, 0, 0], 2, 0.05))[0]!.text).toBe('exact, from June');
+    expect((await u.searchObservations([1, 0, 0, 0], 2, 0))[0]!.text).toBe('exact, from June');
+  });
+
+  it('summaryBoost lifts summaries over equally close notes', async () => {
+    const u = freshUser();
+    await u.enableStubSynthesis('ok');
+    const r = await u.addObservation('a raw note', ['world'], 'direct', [0.8, 0.6, 0, 0]);
+    const m = (await u.getModel('world'))!;
+    const sid = await u.insertSummary(m.id, { tier: 0, text: 'an arc', startTimestamp: Date.now(), endTimestamp: Date.now(), sourceCount: 1 }, [{ type: 'observation', id: (r as { id: string }).id }]);
+    await u.setSummaryEmbedding(sid, [0.75, 0.66, 0, 0]);
+    expect((await u.searchObservations([1, 0, 0, 0], 2, 0, true, undefined, 0))[0]!.text).toBe('a raw note');
+    expect((await u.searchObservations([1, 0, 0, 0], 2, 0, true, undefined, 0.5))[0]!.text).toBe('an arc');
+  });
+
+  it("another agent's self summaries stay out of recall", async () => {
+    const u = freshUser();
+    await u.enableStubSynthesis('ok');
+    await u.ensureSelfModel('coder');
+    const r = await u.addObservation('a coder self note', ['self:coder'], 'direct', [1, 0, 0, 0]);
+    const m = (await u.getModel('self:coder'))!;
+    const sid = await u.insertSummary(m.id, { tier: 0, text: 'old coder self arc', startTimestamp: Date.now(), endTimestamp: Date.now(), sourceCount: 1 }, [{ type: 'observation', id: (r as { id: string }).id }]);
+    await u.setSummaryEmbedding(sid, [1, 0, 0, 0]);
+    const reader = (await u.searchObservations([1, 0, 0, 0], 10, 0, true, 'reader')).map(h => h.text);
+    expect(reader).not.toContain('old coder self arc');
+    expect(reader).not.toContain('a coder self note');
+    const coder = (await u.searchObservations([1, 0, 0, 0], 10, 0, true, 'coder')).map(h => h.text);
+    expect(coder).toContain('old coder self arc');
+  });
+});
