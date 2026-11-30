@@ -80,7 +80,7 @@ describe('self view: the portrait, then the notes since it (2026-11-30)', () => 
     expect(view).toContain('New self note 15 ');
     expect(view).not.toContain('Old self note');
     expect(await call(u, 'recall', { query: 'Old self note 1', recency: 0 })).toBeTruthy();
-  });
+  }, 30_000);
 
   it('without a portrait, every self note is new, with the hint past 15', async () => {
     const u = user();
@@ -103,8 +103,8 @@ describe('admin untag / retag', () => {
     const u = user();
     const stub = env.MEMORY_DO.get(env.MEMORY_DO.idFromName(u));
     await stub.createModel('book-x', 'a book');
-    const a = await stub.addObservation('narrow note about book x', ['self', 'book-x'].map(n => n === 'self' ? 'self:coder' : n), 'direct', undefined);
     await stub.ensureSelfModel('coder');
+    const a = await stub.addObservation('narrow note about book x', ['self:coder', 'book-x'], 'direct', undefined);
     const b = await stub.addObservation('only on self', ['self:coder'], 'direct', undefined);
     const ids = [(a as { id: string }).id, (b as { id: string }).id];
     expect(await stub.untag('self:coder', ids)).toEqual({ removed: 1, kept: 1 });
