@@ -110,3 +110,25 @@ describe('timestamped import', () => {
     expect((await stub.getModel('self:reader'))?.isSeed).toBe(true);
   });
 });
+
+describe('pyramid/changes', () => {
+  it("returns what other agents recorded since, on the models asked about, and not the caller's own", async () => {
+    const u = user();
+    const rpc = async (agent: string, method: string, params: object) => {
+      const res = await SELF.fetch('https://example.com/mcp', { method: 'POST', headers: { 'content-type': 'application/json', 'x-user-id': u, 'x-pyramid-agent': agent }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+      return ((await res.json()) as { result: { changes: Array<{ model: string; total: number; observations: Array<{ text: string }> }> } }).result;
+    };
+    await call(u, 'reader', 'create_model', { name: 'book-altneuland', description: 'Reading Altneuland' });
+    const since = Date.now();
+    await call(u, 'reader', 'record_observation', { text: 'Reader note on Altneuland, the companion itself.', models: ['book-altneuland'] });
+    await call(u, 'coder', 'record_observation', { text: 'Coder heard Eli talk about the Altneuland ending.', models: ['book-altneuland', 'user'] });
+    await call(u, 'coder', 'record_observation', { text: 'Coder note on something else entirely.', models: ['world'] });
+    const r = await rpc('reader', 'pyramid/changes', { since, models: ['book-altneuland', 'user', 'self'] });
+    expect(r.changes.map(c => c.model).sort()).toEqual(['book-altneuland', 'user']);
+    const book = r.changes.find(c => c.model === 'book-altneuland')!;
+    expect(book.total).toBe(1);
+    expect(book.observations[0]!.text).toContain('Coder heard Eli');
+    // nothing new since now
+    expect((await rpc('reader', 'pyramid/changes', { since: Date.now(), models: ['book-altneuland'] })).changes).toEqual([]);
+  });
+});

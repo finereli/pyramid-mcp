@@ -220,6 +220,9 @@ export class MemoryDO extends DurableObject<Env> {
     // one portrait and the one `self` model there were belong to DEFAULT_AGENT.
     try { this.sql.exec(`ALTER TABLE self_portrait ADD COLUMN agent TEXT NOT NULL DEFAULT '${DEFAULT_AGENT}'`); } catch { /* already present */ }
     this.sql.exec('CREATE INDEX IF NOT EXISTS idx_portrait_agent ON self_portrait(agent, id)');
+    // Which agent wrote each note (Nov 2026), so an agent can be shown what the
+    // others recorded since it last looked. NULL for notes from before.
+    try { this.sql.exec('ALTER TABLE observations ADD COLUMN agent TEXT'); } catch { /* already present */ }
     const owned = selfModelName(DEFAULT_AGENT);
     if (this.sql.exec('SELECT 1 FROM models WHERE name = ?', owned).toArray().length === 0) {
       this.sql.exec('UPDATE models SET name = ? WHERE name = ?', owned, 'self');
@@ -427,6 +430,7 @@ export class MemoryDO extends DurableObject<Env> {
     modelNames: string[],
     source = 'direct',
     embedding?: number[],
+    agent?: string,
   ): AddObservationResult {
     if (modelNames.length === 0) return { ok: false, unknown: [] };
 
@@ -445,8 +449,8 @@ export class MemoryDO extends DurableObject<Env> {
     const timestamp = Date.now();
     const blob = embedding ? floatsToBlob(normalizeVec(embedding)) : null;
     this.sql.exec(
-      'INSERT INTO observations (id, text, timestamp, source, embedding, tz) VALUES (?, ?, ?, ?, ?, ?)',
-      id, text, timestamp, source, blob, this.getTimezone(),
+      'INSERT INTO observations (id, text, timestamp, source, embedding, tz, agent) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      id, text, timestamp, source, blob, this.getTimezone(), agent ?? null,
     );
     for (const name of modelNames) {
       this.sql.exec(
@@ -468,7 +472,7 @@ export class MemoryDO extends DurableObject<Env> {
    */
   bulkLoad(
     models: Array<{ name: string; description: string }>,
-    observations: Array<{ text: string; timestamp: number; models: string[]; embedding?: number[]; tz?: string; source?: string }>,
+    observations: Array<{ text: string; timestamp: number; models: string[]; embedding?: number[]; tz?: string; source?: string; agent?: string }>,
   ): { models: number; observations: number; tags: number } {
     // An agent's self model is a seed, created the way the agent's first call creates it.
     for (const m of models) {
@@ -480,7 +484,7 @@ export class MemoryDO extends DurableObject<Env> {
     for (const o of observations) {
       const id = crypto.randomUUID();
       const blob = o.embedding ? floatsToBlob(normalizeVec(o.embedding)) : null;
-      this.sql.exec('INSERT INTO observations (id, text, timestamp, source, embedding, tz) VALUES (?, ?, ?, ?, ?, ?)', id, o.text, o.timestamp, o.source ?? 'direct', blob, o.tz ?? null);
+      this.sql.exec('INSERT INTO observations (id, text, timestamp, source, embedding, tz, agent) VALUES (?, ?, ?, ?, ?, ?, ?)', id, o.text, o.timestamp, o.source ?? 'direct', blob, o.tz ?? null, o.agent ?? null);
       oCount++;
       for (const name of o.models) {
         const mid = idByName.get(name);
@@ -930,6 +934,31 @@ export class MemoryDO extends DurableObject<Env> {
       ...vis.args, limit,
     ).toArray() as Array<Record<string, unknown>>;
     return rows.map(toObservationRow);
+  }
+
+  /**
+   * What other agents recorded since `since` (ms) on the given models: per
+   * model, how many and the newest `limit`. The caller's own notes are left
+   * out (it knows them), and so are notes it can't see. Notes recorded before
+   * agents were tracked (agent NULL) count as someone else's.
+   */
+  changesSince(agent: string, since: number, modelNames: string[], limit = 5): Array<{ name: string; total: number; observations: ObservationRow[] }> {
+    const vis = this.visibleTo(agent);
+    const out: Array<{ name: string; total: number; observations: ObservationRow[] }> = [];
+    for (const name of modelNames) {
+      const m = this.getModel(name);
+      if (!m) continue;
+      const where = `t.model_id = ? AND o.timestamp > ? AND (o.agent IS NULL OR o.agent != ?) AND ${vis.where}`;
+      const args = [m.id, since, agent, ...vis.args];
+      const total = (this.sql.exec(`SELECT COUNT(*) AS c FROM observations o JOIN observation_tags t ON t.observation_id = o.id WHERE ${where}`, ...args).one() as { c: number }).c;
+      if (!total) continue;
+      const rows = this.sql.exec(
+        `SELECT o.id, o.text, o.timestamp, o.source, o.tz FROM observations o JOIN observation_tags t ON t.observation_id = o.id WHERE ${where} ORDER BY o.timestamp DESC LIMIT ?`,
+        ...args, limit,
+      ).toArray() as Array<Record<string, unknown>>;
+      out.push({ name, total, observations: rows.map(toObservationRow) });
+    }
+    return out;
   }
 
   // ---------- Confidence / stats ----------

@@ -212,7 +212,7 @@ const TOOLS: ToolDef[] = [
         });
         return `${lines.join('\n')}\nPick existing names from the model index, or call create_model if this is genuinely a new person, project, or topic.`;
       }
-      const res = memory.addObservation(text, resolved, 'direct', embedding);
+      const res = memory.addObservation(text, resolved, 'direct', embedding, scope.agent);
       if (!res.ok) {
         return `Unknown model name(s): ${res.unknown.join(', ')}. Call create_model first, or pick existing names from the model index.`;
       }
@@ -285,7 +285,7 @@ const TOOLS: ToolDef[] = [
         : `I edited my self-portrait (v${version}) because ${why}.${oldText.trim() ? ` Was: "${clip(oldText.trim())}"` : ''}${newText.trim() ? ` Now: "${clip(newText.trim())}"` : ' (removed)'}`;
       let embedding: number[] | undefined;
       try { embedding = await memory.embed(note); } catch { /* store without vector */ }
-      memory.addObservation(note, [scope.selfName], 'self-edit', embedding);
+      memory.addObservation(note, [scope.selfName], 'self-edit', embedding, scope.agent);
       return `Saved as version ${version} (${next.length}/${PORTRAIT_MAX_CHARS} characters).`;
     },
   },
@@ -521,6 +521,22 @@ async function dispatch(scope: AgentScope, req: JsonRpcRequest): Promise<object 
       return rpcResult(req.id, {
         tools: TOOLS.map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })),
       });
+
+    // Not a tool: for an app keeping an agent up to date (Slow Reader's
+    // companion between turns). What other agents recorded since `since` on
+    // the models it has loaded, newest first.
+    case 'pyramid/changes': {
+      const p = (req.params ?? {}) as { since?: unknown; models?: unknown; limit?: unknown };
+      const since = typeof p.since === 'number' ? p.since : Date.now();
+      const names = Array.isArray(p.models) ? p.models.map(String) : [];
+      const { resolved } = scope.resolve(names);
+      const limit = typeof p.limit === 'number' ? Math.max(1, Math.min(50, p.limit)) : 5;
+      const changes = scope.memory.changesSince(scope.agent, since, resolved, limit).map(c => ({
+        model: scope.toShow(c.name), total: c.total,
+        observations: c.observations.map(o => ({ text: o.text, timestamp: o.timestamp, tz: o.tz ?? null })),
+      }));
+      return rpcResult(req.id, { changes });
+    }
 
     case 'tools/call': {
       const name = req.params?.name as string;
