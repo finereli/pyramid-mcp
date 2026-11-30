@@ -39,7 +39,7 @@ The pitch above is the experience; this is the machinery.
 - **No keys to bring.** Embeddings (`bge-m3`) and synthesis (Llama 3.3 70B) run on Cloudflare Workers AI, billed to your account. (Synthesis is provider-agnostic so it can move to MCP sampling - the host's own model - once clients support it.)
 - **Speaks MCP over Streamable HTTP.** Any MCP-capable client - Claude, ChatGPT, your own - connects the same way.
 
-This is the memory architecture proven inside [Glopus](https://glopus.finereli.com), repackaged so any MCP-capable backend can plug into it. See **[SPEC.md](./SPEC.md)** for the full design.
+This is the memory architecture proven inside [Glopus](https://glopus.finereli.com), repackaged so any MCP-capable backend can plug into it. See **[SPEC.md](./SPEC.md)** for the full design, and **[CONTEXT.md](./CONTEXT.md)** for how an agent keeps its working context on top of it (one linear timeline per conversation).
 
 ## Claude Code integration
 
