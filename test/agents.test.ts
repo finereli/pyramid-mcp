@@ -132,3 +132,46 @@ describe('pyramid/changes', () => {
     expect((await rpc('reader', 'pyramid/changes', { since: Date.now(), models: ['book-altneuland'] })).changes).toEqual([]);
   });
 });
+
+describe('load_model since, and conversations', () => {
+  async function callIn(u: string, agent: string, conversation: string | null, name: string, args: object): Promise<string> {
+    const headers: Record<string, string> = { 'content-type': 'application/json', 'x-user-id': u, 'x-pyramid-agent': agent };
+    if (conversation) headers['x-pyramid-conversation'] = conversation;
+    const res = await SELF.fetch('https://example.com/mcp', { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
+    return ((await res.json()) as { result: { content: Array<{ text: string }> } }).result.content[0]!.text;
+  }
+  const stamp = (view: string) => /As of (\S+Z):/.exec(view)![1]!;
+
+  it('every view is stamped; since gives what changed, leaving out the caller\'s own conversation', async () => {
+    const u = user();
+    await callIn(u, 'reader', 'book-1', 'create_model', { name: 'book-altneuland', description: 'Reading Altneuland' });
+    const first = await callIn(u, 'reader', 'book-1', 'load_model', { name: 'book-altneuland' });
+    const since = stamp(first);
+    await new Promise(r => setTimeout(r, 1100));
+    expect(await callIn(u, 'reader', 'book-1', 'load_model', { name: 'book-altneuland', since })).toContain('No changes in book-altneuland');
+    await callIn(u, 'reader', 'book-1', 'record_observation', { text: 'The companion\'s own note, this conversation.', models: ['book-altneuland'] });
+    await callIn(u, 'coder', 'session-x', 'record_observation', { text: 'Coder heard Eli on the Altneuland ending.', models: ['book-altneuland'] });
+    await callIn(u, 'reader', 'book-2', 'record_observation', { text: 'Same companion, another conversation, about Altneuland.', models: ['book-altneuland'] });
+    const delta = await callIn(u, 'reader', 'book-1', 'load_model', { name: 'book-altneuland', since });
+    expect(delta).toContain('2 new notes');
+    expect(delta).toContain('Coder heard Eli');
+    expect(delta).toContain('another conversation');
+    expect(delta).not.toContain("companion's own note");
+    expect(delta).toMatch(/As of \S+Z:/);
+  });
+
+  it('past one summary batch, since gives the full view', async () => {
+    const u = user();
+    const since = stamp(await callIn(u, 'coder', 's1', 'load_model', { name: 'world' }));
+    await new Promise(r => setTimeout(r, 1100));
+    for (let i = 0; i < 10; i++) await callIn(u, 'coder', 's2', 'record_observation', { text: `World note ${i} ${crypto.randomUUID()}`, models: ['world'] });
+    const r = await callIn(u, 'coder', 's1', 'load_model', { name: 'world', since });
+    expect(r).toContain('10 new notes in world since');
+    expect(r).toContain('# Loaded model');
+  });
+
+  it('initialize hands out a session id', async () => {
+    const res = await SELF.fetch('https://example.com/mcp', { method: 'POST', headers: { 'content-type': 'application/json', 'x-user-id': user() }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }) });
+    expect(res.headers.get('mcp-session-id')).toMatch(/^[0-9a-f-]{36}$/);
+  });
+});

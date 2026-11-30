@@ -26,11 +26,18 @@ The same primitives as Glopus memory, minus the parts that required owning the c
 - No conversation tracking. Memory is global across conversations per principal.
 - A new user signing in creates a fresh DO seeded with the five base models. One user's data is physically isolated from another's.
 
+## 3a. Agents and conversations
+
+One pyramid per person, many agents (Nov 2026). Every model is shared except self: each agent keeps its own self model and self-portrait and can't see another's (src/agents.ts, AgentScope in src/mcp.ts). The agent is the MCP client's registered name, looked up at the OAuth callback (Claude clients are `coder`); for Eli's apps it is the audience of the finereli-login token on the PyramidApi entrypoint (read.finereli.com is `reader`).
+
+A **conversation** is one continuous context on the agent's side. MCP clients get a session id at `initialize` (the `Mcp-Session-Id` header) and send it back; apps name theirs in `x-pyramid-conversation`. Notes remember their conversation so `load_model(since)` can leave out what the caller wrote itself (§6.1). Stateless: nothing is kept per session.
+
 ## 4. Data model
 
 ```
 models            id, name, description, is_seed, archived, created_at, last_summarized_count (unused, kept)
-observations      id, text, timestamp, source, embedding, tz
+observations      id, text, timestamp, source, embedding, tz, agent, conversation, recorded_at
+self_portrait     id, text, why, created_at, agent
 observation_tags  observation_id, model_id
 summaries         id, model_id, tier, text, start_timestamp, end_timestamp, source_count, is_dirty (unused), embedding
 summary_sources   summary_id, source_type ('observation' | 'summary'), source_id
@@ -39,7 +46,8 @@ config            key, value
 
 - An **observation** is a short agent-authored note, tagged to one or more models. Observations are never edited or deleted by the system.[^dirty]
 - **Time.** Timestamps are stored in UTC. Each observation also stores `tz`, the IANA timezone the user was in when it was recorded (the memory's current timezone, `config.timezone`, set with `set_timezone`; UTC until set). Every label, in summary prompts and in views, is rendered in local time: a note in its own zone, a summary window in the current one. Notes from before stamping fall back to the current zone. A note written at 00:30 in Skopje reads as that day, and a note written in Vancouver keeps Vancouver time after a move.
-- A **model** is a mental model - a person, project, topic, or facet. Five seed models (`self`, `user`, `system`, `world`, `memory`) are protected from archive and rename.
+- **Who and when.** Since Nov 2026 each observation also stores the `agent` that wrote it, the `conversation` it came from (an MCP session id, or a name an app gives, like Slow Reader's reader-and-book), and `recorded_at`, when it arrived. `timestamp` is when it happened, which for an imported note is long before it arrived; "what changed since" goes by `recorded_at`. All three are NULL for older notes.
+- A **model** is a mental model - a person, project, topic, or facet. The seed models `user`, `system`, `world`, `memory`, and each agent's own self model (`self:<agent>`, created on its first call and shown to it as `self`), are protected from archive and rename. See §3a.
 - A **summary** is one node of a model's pyramid. `tier` is **depth**: 0 = built from observations, 1 = built from tier-0 summaries, and so on.[^tiername] `summary_sources` records exactly which observations (tier 0) or summaries (tier N+1) it was built from. A summary without sources is invalid and is deleted on DO start.[^legacy]
 
 Derived sets, all per model and all by provenance:
@@ -115,7 +123,9 @@ The response ends by saying so in-band: nothing is loaded yet - pick the relevan
 
 **`load_model(name)`** loads the full view of one named model — one call per model, matching the singular shape agents reach for (the sibling admin tools all take `name`; the earlier `models[]` array invited `{"name": ...}` calls that fell through to an unhelpful error). Agents load several models with parallel calls. The name is matched case-insensitively against the index; an unknown name returns an error with near-matches, never a silent fallback. The view: header and confidence meta (`[name · N obs · spans · latest]`), then the summaries oldest first, each labeled `[tier T · N obs · in→out chars · start–end]` — the observation count and char totals are **transitive** (raw observations behind the summary through all tiers, computed at insert from the sources' own stats, backfilled tier-ascending on DO start), so the label shows the compression ratio at a glance; direct source counts are useless above tier 0 (always the fan-in). Deeper compression tells the agent to verify specifics with `recall`, whose summary labels carry the same obs count. Then recent observations verbatim oldest first. What is shown is the **cover plus a resolution ramp**: the cover (summaries nothing has rolled up) partitions the history exactly, and on top of it the view adds the newest `RAMP_PER_TIER` (2) summaries at every tier below the top even though a higher tile already covers them, and always the newest `RAMP_VERBATIM` (5) observations raw even when a tier-0 covers them. Ramp rows are labeled ("finer view of a period summarized above", "also summarized above") so the overlap is explicit. Reading this oldest-first gives old arcs at high tiers and progressively finer recent material - a resolution gradient that does not depend on where the observation count happens to fall.[^ramp] A generous per-model render budget (16K chars) guards against a pathological model with fill-down priority: top tier always, then newest lower summaries, then newest observations; whatever it cuts is still in the store.
 
-No portrait.[^portrait] Sizing: at 500 observations a model's cover is ~2 tier-2 + ≤4 tier-1 + ≤4 tier-0 + the tail, roughly 15K chars / 4K tokens; a five-model load is ~20K tokens. Fine for a 1M-token model.
+**`load_model(name, since)`** returns what changed since an earlier load. Every view ends with an "as of" stamp (ISO time); an agent coming back to a model later in a long conversation, or after a break, passes it as `since`. The answer is "no changes", or the new notes (newest first) when there are fewer than one summary batch (`TIER0_MAX_OBS` notes and `TIER0_MAX_CHARS` chars), or the full current view with a line saying how many notes are new, since past that point the pyramid has summarized them and the view is the shorter way to catch up. Notes from the calling conversation are left out; notes the agent can't see (another agent's self) too. This is the primitive behind a linear context (CONTEXT.md): an agent's context only grows at the end, and updates arrive as events in order instead of rewriting what was loaded.
+
+Self has a portrait the agent writes itself (`edit_self`), not a summary.[^portrait] Sizing: at 500 observations a model's cover is ~2 tier-2 + ≤4 tier-1 + ≤4 tier-0 + the tail, roughly 15K chars / 4K tokens; a five-model load is ~20K tokens. Fine for a 1M-token model.
 
 Conversation start is driven by the MCP server `instructions` field (call `load_memory` first, then `load_model` once per relevant model; record as you go; the confidence-metadata legend). A Claude Code `SessionStart` hook makes it guaranteed (README).
 
@@ -131,9 +141,12 @@ A bottom-up pyramid cannot know at tier-0 time which detail will matter later. H
 
 - `record_observation(text, models[])` - multi-tag, agent-authored, prefix-dedup within 24h. Rejects unknown model names. Triggers background pyramid growth; returns a **defrag hint** when the model index fragments (too many sparse models).
 - `create_model(name, description)` - upsert by name. `update_model_description`, `rename_model`, `archive_model` - maintenance; seeds protected. `fold(source, into, synthesis)` - record a synthesis observation into the target, archive the source.
-- `recall(query)` - §6.2.
 - `load_memory()` - §6.1; the map: model index + recent notes, no arguments.
-- `load_model(name)` - §6.1; one model's view; also triggers background growth for the loaded model.
+- `load_model(name, since?)` - §6.1; one model's view, stamped "as of"; with `since`, what changed (new notes or the full view). Also triggers background growth for the loaded model.
+- `edit_self(old_text, new_text, why)` - the agent's own portrait, by exact-quote replacement.
+- `set_timezone(timezone)` - the user's current IANA zone.
+- `recall(query, recency?, summaries?)` - §6.2, with the weights as arguments.
+- Not tools: `pyramid/changes` (JSON-RPC, for apps) returns what other agents recorded since a time on given models; the **PyramidApi** entrypoint (src/api.ts) speaks the same JSON-RPC to Eli's apps over a service binding, authorized by the person's finereli-login token; admin routes (`/admin/*`, `x-admin-token`) seed with original timestamps, re-embed, advance, inspect.
 - `memory_stats()` - counts, size distributions (chars and ~tokens), per-model rows including the unsummarized tail, top tier, and LOAD: what `load_model` would render for the model (cover + ramp + tail), measured on the real view.
 
 Recording threshold, by instruction rather than quota: *"Anything you don't record will be forgotten, so note down anything you might even remotely need to remember."* Observations are agent-authored, so this stays curated.

@@ -16,7 +16,7 @@ import { handleMcpRequest } from './mcp.js';
 import { synthesize, looksLikeReasoning } from './synth.js';
 import { embed, embedOne, EMBEDDING_DIM } from './embeddings.js';
 import { batchTier0, batchRollup, buildTier0Job, buildRollupJob, stubSynthesize, type SynthJob } from './pyramid.js';
-import { AGENT_HEADER, DEFAULT_AGENT, isSelfModel, isValidAgent, selfModelName } from './agents.js';
+import { AGENT_HEADER, CONVERSATION_HEADER, DEFAULT_AGENT, isSelfModel, isValidAgent, selfModelName } from './agents.js';
 
 export interface Env {
   MEMORY_DO: DurableObjectNamespace<MemoryDO>;
@@ -150,7 +150,10 @@ export class MemoryDO extends DurableObject<Env> {
     const named = request.headers.get(AGENT_HEADER)?.trim().toLowerCase();
     const agent = named && isValidAgent(named) ? named : DEFAULT_AGENT;
     this.ensureSelfModel(agent);
-    return handleMcpRequest(this, request, agent);
+    // The conversation: an app names it (Slow Reader: reader and book); an MCP
+    // client sends back the session id Pyramid gave it at initialize.
+    const conversation = (request.headers.get(CONVERSATION_HEADER) || request.headers.get('mcp-session-id') || '').trim().slice(0, 128) || undefined;
+    return handleMcpRequest(this, request, agent, conversation);
   }
 
   // ---------- Schema ----------
@@ -223,6 +226,11 @@ export class MemoryDO extends DurableObject<Env> {
     // Which agent wrote each note (Nov 2026), so an agent can be shown what the
     // others recorded since it last looked. NULL for notes from before.
     try { this.sql.exec('ALTER TABLE observations ADD COLUMN agent TEXT'); } catch { /* already present */ }
+    // And which conversation, and when it was recorded (an imported note's
+    // timestamp is when it happened, not when it arrived), so load_model(since)
+    // can give a conversation what's new to it. NULL for notes from before.
+    try { this.sql.exec('ALTER TABLE observations ADD COLUMN conversation TEXT'); } catch { /* already present */ }
+    try { this.sql.exec('ALTER TABLE observations ADD COLUMN recorded_at INTEGER'); } catch { /* already present */ }
     const owned = selfModelName(DEFAULT_AGENT);
     if (this.sql.exec('SELECT 1 FROM models WHERE name = ?', owned).toArray().length === 0) {
       this.sql.exec('UPDATE models SET name = ? WHERE name = ?', owned, 'self');
@@ -431,6 +439,7 @@ export class MemoryDO extends DurableObject<Env> {
     source = 'direct',
     embedding?: number[],
     agent?: string,
+    conversation?: string,
   ): AddObservationResult {
     if (modelNames.length === 0) return { ok: false, unknown: [] };
 
@@ -449,8 +458,8 @@ export class MemoryDO extends DurableObject<Env> {
     const timestamp = Date.now();
     const blob = embedding ? floatsToBlob(normalizeVec(embedding)) : null;
     this.sql.exec(
-      'INSERT INTO observations (id, text, timestamp, source, embedding, tz, agent) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      id, text, timestamp, source, blob, this.getTimezone(), agent ?? null,
+      'INSERT INTO observations (id, text, timestamp, source, embedding, tz, agent, conversation, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      id, text, timestamp, source, blob, this.getTimezone(), agent ?? null, conversation ?? null, timestamp,
     );
     for (const name of modelNames) {
       this.sql.exec(
@@ -484,7 +493,7 @@ export class MemoryDO extends DurableObject<Env> {
     for (const o of observations) {
       const id = crypto.randomUUID();
       const blob = o.embedding ? floatsToBlob(normalizeVec(o.embedding)) : null;
-      this.sql.exec('INSERT INTO observations (id, text, timestamp, source, embedding, tz, agent) VALUES (?, ?, ?, ?, ?, ?, ?)', id, o.text, o.timestamp, o.source ?? 'direct', blob, o.tz ?? null, o.agent ?? null);
+      this.sql.exec('INSERT INTO observations (id, text, timestamp, source, embedding, tz, agent, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', id, o.text, o.timestamp, o.source ?? 'direct', blob, o.tz ?? null, o.agent ?? null, Date.now());
       oCount++;
       for (const name of o.models) {
         const mid = idByName.get(name);
@@ -961,6 +970,22 @@ export class MemoryDO extends DurableObject<Env> {
     return out;
   }
 
+  /**
+   * A model's notes recorded after `since` (ms), oldest first, leaving out the
+   * calling conversation's own and any the agent can't see. For
+   * load_model(since): the caller decides between these and the full view.
+   */
+  notesSince(modelId: string, since: number, agent: string, conversation?: string): ObservationRow[] {
+    const vis = this.visibleTo(agent);
+    const rows = this.sql.exec(
+      `SELECT o.id, o.text, o.timestamp, o.source, o.tz FROM observations o JOIN observation_tags t ON t.observation_id = o.id
+       WHERE t.model_id = ? AND COALESCE(o.recorded_at, o.timestamp) > ? AND (o.conversation IS NULL OR o.conversation != ?) AND ${vis.where}
+       ORDER BY o.timestamp ASC, o.rowid ASC`,
+      modelId, since, conversation ?? '', ...vis.args,
+    ).toArray() as Array<Record<string, unknown>>;
+    return rows.map(toObservationRow);
+  }
+
   // ---------- Confidence / stats ----------
 
   getModelConfidence(modelId: string): { obsCount: number; earliest: number | null; latest: number | null } {
@@ -1008,7 +1033,8 @@ export class MemoryDO extends DurableObject<Env> {
     if (!t) return { ok: false, reason: `No model named "${into}".` };
     const id = crypto.randomUUID();
     const blob = embedding ? floatsToBlob(normalizeVec(embedding)) : null;
-    this.sql.exec('INSERT INTO observations (id, text, timestamp, source, embedding) VALUES (?, ?, ?, ?, ?)', id, synthesis, Date.now(), 'fold', blob);
+    const now = Date.now();
+    this.sql.exec('INSERT INTO observations (id, text, timestamp, source, embedding, recorded_at) VALUES (?, ?, ?, ?, ?, ?)', id, synthesis, now, 'fold', blob, now);
     this.sql.exec('INSERT OR IGNORE INTO observation_tags (observation_id, model_id) VALUES (?, ?)', id, t.id);
     this.sql.exec('UPDATE models SET archived = 1 WHERE id = ?', s.id);
     return { ok: true };

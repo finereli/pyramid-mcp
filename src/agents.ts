@@ -44,6 +44,9 @@ export function agentForClient(clientName: string | undefined | null): string {
 /** The header the Worker sets (always overwriting) to tell the MemoryDO which agent is calling. */
 export const AGENT_HEADER = 'x-pyramid-agent';
 
+/** The header an app uses to name the conversation a call belongs to (MCP clients use mcp-session-id). */
+export const CONVERSATION_HEADER = 'x-pyramid-conversation';
+
 /** The store name of an agent's self model. */
 export function selfModelName(agent: string): string {
   return `self:${agent}`;

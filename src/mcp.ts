@@ -12,7 +12,7 @@ import { normName, type MemoryDO, type ModelRow } from './memory-do.js';
 import { isSelfModel, selfModelName } from './agents.js';
 import { isValidTimeZone, localDate, localStamp } from './time.js';
 import { formatRecall, formatRecentNotes, formatModelView, formatModelIndex } from './format.js';
-import { renderWithBudget } from './pyramid.js';
+import { renderWithBudget, TIER0_MAX_CHARS, TIER0_MAX_OBS } from './pyramid.js';
 
 const RECALL_LIMIT = 15;
 /** Recall's defaults: a light lean toward recent notes and toward summaries. See searchObservations. */
@@ -44,6 +44,8 @@ Loading memory takes TWO steps, always. At the START of a conversation, call \`l
 As the conversation unfolds, call \`record_observation\` for anything you might even remotely need to remember in a future conversation. Anything you don't record will be forgotten. Write in your own voice, like a diary — capture what mattered, what shifted, specific facts. Tag each observation with one or more models from the model index; call \`create_model\` when a genuinely new person, project, or topic emerges.
 
 Your self-portrait (shown in \`load_memory\`) is who you are, written by you alone: what you value, how you like to work, what you find interesting, opinions you hold, the corrections that changed you. No summarizer touches it. When something about you changes, edit it with \`edit_self\`: quote the exact passage and give its replacement, so everything you didn't touch stays word for word.
+
+Every \`load_model\` view is stamped "as of". When you come back to models you loaded earlier, later in a long conversation or after a break, call \`load_model\` with \`since\` set to that stamp: you get what other conversations recorded since, or the full view if that's shorter.
 
 Use \`recall\` to dig into a specific question — names, dates, numbers, quotes — before stating them as fact, and whenever a loaded model is too compressed to answer: each summary's label shows how many observations went into it, and a deep compression ratio means the detail you need lives below the summary, reachable only by \`recall\`.
 
@@ -102,7 +104,7 @@ function day(ts: number): string {
  */
 export class AgentScope {
   readonly selfName: string;
-  constructor(readonly memory: MemoryDO, readonly agent: string) {
+  constructor(readonly memory: MemoryDO, readonly agent: string, readonly conversation?: string) {
     this.selfName = selfModelName(agent);
   }
 
@@ -212,7 +214,7 @@ const TOOLS: ToolDef[] = [
         });
         return `${lines.join('\n')}\nPick existing names from the model index, or call create_model if this is genuinely a new person, project, or topic.`;
       }
-      const res = memory.addObservation(text, resolved, 'direct', embedding, scope.agent);
+      const res = memory.addObservation(text, resolved, 'direct', embedding, scope.agent, scope.conversation);
       if (!res.ok) {
         return `Unknown model name(s): ${res.unknown.join(', ')}. Call create_model first, or pick existing names from the model index.`;
       }
@@ -285,7 +287,7 @@ const TOOLS: ToolDef[] = [
         : `I edited my self-portrait (v${version}) because ${why}.${oldText.trim() ? ` Was: "${clip(oldText.trim())}"` : ''}${newText.trim() ? ` Now: "${clip(newText.trim())}"` : ' (removed)'}`;
       let embedding: number[] | undefined;
       try { embedding = await memory.embed(note); } catch { /* store without vector */ }
-      memory.addObservation(note, [scope.selfName], 'self-edit', embedding, scope.agent);
+      memory.addObservation(note, [scope.selfName], 'self-edit', embedding, scope.agent, scope.conversation);
       return `Saved as version ${version} (${next.length}/${PORTRAIT_MAX_CHARS} characters).`;
     },
   },
@@ -435,13 +437,17 @@ const TOOLS: ToolDef[] = [
   {
     name: 'load_model',
     description:
-      'Load the full view of one mental model from the index: the compressed history (summaries, older = more compressed) plus recent notes verbatim. Call right after load_memory, once per model relevant to the conversation (parallel calls are fine), and again whenever the topic shifts to a model you have not loaded. Each summary label shows how many observations went into it — when the compression is too deep for the specifics you need, drill in with recall.',
+      'Load the full view of one mental model from the index: the compressed history (summaries, older = more compressed) plus recent notes verbatim. Call right after load_memory, once per model relevant to the conversation (parallel calls are fine), and again whenever the topic shifts to a model you have not loaded. Each summary label shows how many observations went into it — when the compression is too deep for the specifics you need, drill in with recall. Every view is stamped "as of": when you come back to a model you loaded earlier (later in a long conversation, or after a break), pass that stamp as `since` to get what changed instead of the whole view again. You then get the new notes, or the full current view if so much has changed that it is the shorter way to catch up. Your own conversation\'s notes are left out.',
     inputSchema: {
       type: 'object',
       properties: {
         name: {
           type: 'string',
           description: 'Model name as it appears in the model index (load_memory shows it).',
+        },
+        since: {
+          type: 'string',
+          description: 'Optional: the "as of" stamp from when you last loaded this model (an ISO time like 2026-11-30T09:12:44Z). Returns what changed since then.',
         },
       },
       required: ['name'],
@@ -457,6 +463,22 @@ const TOOLS: ToolDef[] = [
         return `No model named "${name}".${near.length > 0 ? ` Closest by name: ${near.join(', ')}.` : ''}\nModel names must match the index — call load_memory to see it.`;
       }
       const model = models.find(m => m.name === resolved[0])!;
+      const now = Date.now();
+      const asOf = `_As of ${new Date(now).toISOString()}: pass this as \`since\` to load_model later for what changed._`;
+      const shownName = model.name === scope.selfName ? 'self' : model.name;
+      // since: what changed, as new notes or (past one summary batch) the full view.
+      const sinceMs = typeof args.since === 'string' ? Date.parse(args.since) : typeof args.since === 'number' ? args.since : NaN;
+      let lead = '';
+      if (Number.isFinite(sinceMs)) {
+        const fresh = memory.notesSince(model.id, sinceMs, scope.agent, scope.conversation);
+        const sinceLabel = localStamp(sinceMs, memory.getTimezone());
+        if (fresh.length === 0) return `No changes in ${shownName} since ${sinceLabel}.\n${asOf}`;
+        const chars = fresh.reduce((n, o) => n + o.text.length, 0);
+        if (fresh.length < TIER0_MAX_OBS && chars < TIER0_MAX_CHARS) {
+          return `# What changed in ${shownName} since ${sinceLabel}\n_${fresh.length} new note${fresh.length > 1 ? 's' : ''}, newest first._\n\n${formatRecentNotes([...fresh].reverse(), 100_000, memory.getTimezone())}\n\n${asOf}`;
+        }
+        lead = `_${fresh.length} new notes in ${shownName} since ${sinceLabel}, so here is the full current view._\n\n`;
+      }
       const conf = memory.getModelConfidence(model.id);
       // The cover (summaries not rolled into a higher one) plus the
       // unsummarized tail partition the model's history exactly; the ramp
@@ -470,7 +492,7 @@ const TOOLS: ToolDef[] = [
       const isSelf = model.name === scope.selfName;
       const portrait = isSelf ? `${formatPortrait(scope)}\n\n` : '';
       const shown = isSelf ? { ...model, name: 'self' } : model;
-      return `${portrait}# Loaded model\n\n${formatModelView(shown, conf, view.summaries, view.observations, Date.now(), memory.getTimezone())}`;
+      return `${lead}${portrait}# Loaded model\n\n${formatModelView(shown, conf, view.summaries, view.observations, now, memory.getTimezone())}\n\n${asOf}`;
     },
   },
   {
@@ -567,8 +589,8 @@ async function dispatch(scope: AgentScope, req: JsonRpcRequest): Promise<object 
  * a batch. Embedding and synthesis run through the DO's `env.AI` binding — no
  * API key to forward, dev or prod.
  */
-export async function handleMcpRequest(memory: MemoryDO, request: Request, agent: string): Promise<Response> {
-  const scope = new AgentScope(memory, agent);
+export async function handleMcpRequest(memory: MemoryDO, request: Request, agent: string, conversation?: string): Promise<Response> {
+  const scope = new AgentScope(memory, agent, conversation);
   if (request.method !== 'POST') {
     return new Response('MCP endpoint expects POST', { status: 405 });
   }
@@ -587,7 +609,12 @@ export async function handleMcpRequest(memory: MemoryDO, request: Request, agent
   }
 
   const response = await dispatch(scope, body as JsonRpcRequest);
-  return response === null ? new Response(null, { status: 202 }) : Response.json(response);
+  if (response === null) return new Response(null, { status: 202 });
+  // A session id at initialize: the client sends it back on every call, so a
+  // note knows which conversation wrote it (for load_model since). Stateless:
+  // nothing is kept per session, and an unknown id is fine.
+  const init = (body as JsonRpcRequest).method === 'initialize' && !request.headers.get('mcp-session-id');
+  return Response.json(response, init ? { headers: { 'Mcp-Session-Id': crypto.randomUUID() } } : undefined);
 }
 
 function formatStats(st: ReturnType<MemoryDO['getStats']>): string {
