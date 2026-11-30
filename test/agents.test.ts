@@ -175,3 +175,16 @@ describe('load_model since, and conversations', () => {
     expect(res.headers.get('mcp-session-id')).toMatch(/^[0-9a-f-]{36}$/);
   });
 });
+
+describe('attribution', () => {
+  it("labels another agent's notes by who wrote them, and the caller's own as by you", async () => {
+    const u = user();
+    await call(u, 'coder', 'record_observation', { text: 'I built the epub with pandoc for Eli.', models: ['user'] });
+    await call(u, 'reader', 'record_observation', { text: 'Eli read the opening chapter with me.', models: ['user'] });
+    const view = await call(u, 'reader', 'load_model', { name: 'user' });
+    expect(view).toMatch(/by the coding agent\] I built the epub/);
+    expect(view).toMatch(/by you\] Eli read the opening/);
+    const rec = await call(u, 'reader', 'recall', { query: 'pandoc epub', recency: 0 });
+    expect(rec).toContain('by the coding agent');
+  });
+});

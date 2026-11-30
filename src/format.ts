@@ -4,6 +4,7 @@
  * carry the confidence-tier convention the `instructions` field explains.
  */
 import type { ModelRow, ObservationRow, SummaryRow, ObservationMatch } from './memory-do.js';
+import { byLine } from './agents.js';
 import { localDate, localStamp } from './time.js';
 
 const DAY_MS = 86_400_000;
@@ -37,7 +38,7 @@ export function formatConfidenceMeta(
 }
 
 /** Label for a match: observations by date, summaries by range and tier. */
-function matchLabel(m: ObservationMatch, tz: string): string {
+function matchLabel(m: ObservationMatch, tz: string, me?: string): string {
   if (m.kind === 'summary') {
     const start = m.startTimestamp ?? m.timestamp;
     const a = localDate(start, tz), b = localDate(m.timestamp, tz);
@@ -45,25 +46,25 @@ function matchLabel(m: ObservationMatch, tz: string): string {
     const backing = m.obsCount ? ` · ${m.obsCount} obs` : '';
     return `[${range} · summary tier ${m.tier ?? 0}${backing}]`;
   }
-  return `[${localDate(m.timestamp, m.tz ?? tz)}]`;
+  return `[${localDate(m.timestamp, m.tz ?? tz)}${byLine(m.agent, me)}]`;
 }
 
 /** Raw recall results — numbered, dated, best first. Observations are receipts, summaries are arcs. Agent synthesizes. */
-export function formatRecall(matches: ObservationMatch[], tz = 'UTC'): string {
+export function formatRecall(matches: ObservationMatch[], tz = 'UTC', me?: string): string {
   if (matches.length === 0) return 'No relevant memories found.';
-  return matches.map((m, i) => `[${i + 1}] ${matchLabel(m, tz)} ${m.text}`).join('\n\n');
+  return matches.map((m, i) => `[${i + 1}] ${matchLabel(m, tz, me)} ${m.text}`).join('\n\n');
 }
 
 /**
  * Recency-first recent notes — the short-term continuity substitute. Caps by
  * character budget so a busy stretch can't blow the context window.
  */
-export function formatRecentNotes(obs: ObservationRow[], capChars = 6000, tz = 'UTC'): string {
+export function formatRecentNotes(obs: ObservationRow[], capChars = 6000, tz = 'UTC', me?: string): string {
   if (obs.length === 0) return '';
   const lines: string[] = [];
   let used = 0;
   for (const o of obs) {
-    const line = `- [${localStamp(o.timestamp, o.tz ?? tz)}] ${o.text}`;
+    const line = `- [${localStamp(o.timestamp, o.tz ?? tz)}${byLine(o.agent, me)}] ${o.text}`;
     if (used + line.length > capChars && lines.length > 0) break;
     lines.push(line);
     used += line.length + 1;
@@ -88,6 +89,7 @@ export function formatModelView(
   recentObs: ObservationRow[],
   now: number = Date.now(),
   tz = 'UTC',
+  me?: string,
 ): string {
   const parts: string[] = [];
   parts.push(`## ${model.name} — ${model.description ?? ''}`.trimEnd());
@@ -105,7 +107,7 @@ export function formatModelView(
   if (recentObs.length > 0) {
     const ordered = [...recentObs].sort((a, b) => a.timestamp - b.timestamp); // oldest→newest
     parts.push('\nRecent notes (verbatim):');
-    for (const o of ordered) parts.push(`- [${localStamp(o.timestamp, o.tz ?? tz)}${o.covered ? ' · also summarized above' : ''}] ${o.text}`);
+    for (const o of ordered) parts.push(`- [${localStamp(o.timestamp, o.tz ?? tz)}${byLine(o.agent, me)}${o.covered ? ' · also summarized above' : ''}] ${o.text}`);
   }
   return parts.join('\n');
 }

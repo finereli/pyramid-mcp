@@ -56,3 +56,16 @@ export function selfModelName(agent: string): string {
 export function isSelfModel(name: string): boolean {
   return name === 'self' || name.startsWith('self:');
 }
+
+/** How other agents' notes are attributed when shown: who wrote this, in words an agent understands. */
+const AGENT_LABELS: Readonly<Record<string, string>> = {
+  coder: 'the coding agent',
+  reader: 'the reading companion',
+  glopus: 'Glopus, the life companion',
+};
+/** " · by you" for the caller's own notes, " · by <agent>" for another's, "" when unknown (notes from before agents were tracked). */
+export function byLine(agent: string | null | undefined, me?: string): string {
+  if (!agent) return '';
+  if (me && agent === me) return ' · by you';
+  return ` · by ${AGENT_LABELS[agent] ?? agent}`;
+}

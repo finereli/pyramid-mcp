@@ -2,6 +2,9 @@ import { defineWorkersConfig } from '@cloudflare/vitest-pool-workers/config';
 
 export default defineWorkersConfig({
   test: {
+    // Many tests make a dozen or more calls, each embedding through Workers AI:
+    // 5 s (the default) timed out at random under load.
+    testTimeout: 20_000,
     poolOptions: {
       workers: {
         // Each test uses a unique DO name, so per-test isolation isn't needed —

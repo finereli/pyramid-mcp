@@ -56,6 +56,6 @@ describe('set_timezone', () => {
     ]);
     const mem = await call(u, 'load_memory', {});
     expect(mem).toContain('currently Europe/Skopje');
-    expect(mem).toMatch(/- \[\d{4}-\d\d-\d\d \d\d:\d\d P[SD]T\] Note written while in Vancouver/);
+    expect(mem).toMatch(/- \[\d{4}-\d\d-\d\d \d\d:\d\d P[SD]T( · by you)?\] Note written while in Vancouver/);
   });
 });

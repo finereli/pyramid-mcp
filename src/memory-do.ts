@@ -72,6 +72,8 @@ export interface ObservationRow {
   source: string;
   /** IANA timezone the user was in when this was recorded; null for notes from before timezones were stamped. */
   tz?: string | null;
+  /** The agent that wrote it (coder, reader, ...); null for notes from before agents were tracked. */
+  agent?: string | null;
   /** Set on view rows only: this observation is already inside a tier-0 summary shown above (resolution ramp). */
   covered?: boolean;
 }
@@ -102,6 +104,7 @@ export interface ObservationMatch {
   score: number;         // lower = better (cosine distance blended with time penalty)
   kind: 'observation' | 'summary';
   tz?: string | null;    // observations only: timezone at recording
+  agent?: string | null; // observations only: who wrote it
   tier?: number;         // summaries only
   startTimestamp?: number; // summaries only
   obsCount?: number;     // summaries only: raw observations behind it, through all tiers
@@ -548,9 +551,9 @@ export class MemoryDO extends DurableObject<Env> {
     // summaries from before, like self:coder's).
     const vis = this.visibleTo(agent);
     const obs = this.sql
-      .exec(`SELECT o.id, o.text, o.timestamp, o.tz, o.embedding FROM observations o WHERE o.embedding IS NOT NULL AND ${vis.where}`, ...vis.args)
-      .toArray() as Array<{ id: string; text: string; timestamp: number; tz: string | null; embedding: ArrayBuffer }>;
-    const scored: ObservationMatch[] = obs.map(r => ({ id: r.id, text: r.text, timestamp: r.timestamp, tz: r.tz, score: score(r.embedding, r.timestamp), kind: 'observation' as const }));
+      .exec(`SELECT o.id, o.text, o.timestamp, o.tz, o.agent, o.embedding FROM observations o WHERE o.embedding IS NOT NULL AND ${vis.where}`, ...vis.args)
+      .toArray() as Array<{ id: string; text: string; timestamp: number; tz: string | null; agent: string | null; embedding: ArrayBuffer }>;
+    const scored: ObservationMatch[] = obs.map(r => ({ id: r.id, text: r.text, timestamp: r.timestamp, tz: r.tz, agent: r.agent, score: score(r.embedding, r.timestamp), kind: 'observation' as const }));
 
     if (includeSummaries) {
       // Arcs, not just receipts: summaries are searchable too. Recency uses the
@@ -585,7 +588,7 @@ export class MemoryDO extends DurableObject<Env> {
    */
   listObservationsForModel(modelId: string, limit = 200, afterTs = 0): ObservationRow[] {
     const rows = this.sql.exec(
-      `SELECT o.id, o.text, o.timestamp, o.source, o.tz
+      `SELECT o.id, o.text, o.timestamp, o.source, o.tz, o.agent
        FROM observations o
        JOIN observation_tags t ON t.observation_id = o.id
        WHERE t.model_id = ? AND o.timestamp > ?
@@ -637,7 +640,7 @@ export class MemoryDO extends DurableObject<Env> {
    */
   unsummarizedObservations(modelId: string, limit = 100_000): ObservationRow[] {
     const rows = this.sql.exec(
-      `SELECT o.id, o.text, o.timestamp, o.source, o.tz
+      `SELECT o.id, o.text, o.timestamp, o.source, o.tz, o.agent
        FROM observations o
        JOIN observation_tags t ON t.observation_id = o.id
        WHERE t.model_id = ?
@@ -701,7 +704,7 @@ export class MemoryDO extends DurableObject<Env> {
     const need = verbatim - tail.length;
     if (top >= 0 && need > 0) {
       const rows = this.sql.exec(
-        `SELECT o.id, o.text, o.timestamp, o.source, o.tz
+        `SELECT o.id, o.text, o.timestamp, o.source, o.tz, o.agent
          FROM observations o JOIN observation_tags t ON t.observation_id = o.id
          WHERE t.model_id = ?
            AND EXISTS (SELECT 1 FROM summary_sources ss JOIN summaries s ON s.id = ss.summary_id
@@ -939,7 +942,7 @@ export class MemoryDO extends DurableObject<Env> {
   recentObservations(limit = 30, agent?: string): ObservationRow[] {
     const vis = this.visibleTo(agent);
     const rows = this.sql.exec(
-      `SELECT o.id, o.text, o.timestamp, o.source, o.tz FROM observations o WHERE ${vis.where} ORDER BY o.timestamp DESC, o.rowid DESC LIMIT ?`,
+      `SELECT o.id, o.text, o.timestamp, o.source, o.tz, o.agent FROM observations o WHERE ${vis.where} ORDER BY o.timestamp DESC, o.rowid DESC LIMIT ?`,
       ...vis.args, limit,
     ).toArray() as Array<Record<string, unknown>>;
     return rows.map(toObservationRow);
@@ -962,7 +965,7 @@ export class MemoryDO extends DurableObject<Env> {
       const total = (this.sql.exec(`SELECT COUNT(*) AS c FROM observations o JOIN observation_tags t ON t.observation_id = o.id WHERE ${where}`, ...args).one() as { c: number }).c;
       if (!total) continue;
       const rows = this.sql.exec(
-        `SELECT o.id, o.text, o.timestamp, o.source, o.tz FROM observations o JOIN observation_tags t ON t.observation_id = o.id WHERE ${where} ORDER BY o.timestamp DESC LIMIT ?`,
+        `SELECT o.id, o.text, o.timestamp, o.source, o.tz, o.agent FROM observations o JOIN observation_tags t ON t.observation_id = o.id WHERE ${where} ORDER BY o.timestamp DESC LIMIT ?`,
         ...args, limit,
       ).toArray() as Array<Record<string, unknown>>;
       out.push({ name, total, observations: rows.map(toObservationRow) });
@@ -978,7 +981,7 @@ export class MemoryDO extends DurableObject<Env> {
   notesSince(modelId: string, since: number, agent: string, conversation?: string): ObservationRow[] {
     const vis = this.visibleTo(agent);
     const rows = this.sql.exec(
-      `SELECT o.id, o.text, o.timestamp, o.source, o.tz FROM observations o JOIN observation_tags t ON t.observation_id = o.id
+      `SELECT o.id, o.text, o.timestamp, o.source, o.tz, o.agent FROM observations o JOIN observation_tags t ON t.observation_id = o.id
        WHERE t.model_id = ? AND COALESCE(o.recorded_at, o.timestamp) > ? AND (o.conversation IS NULL OR o.conversation != ?) AND ${vis.where}
        ORDER BY o.timestamp ASC, o.rowid ASC`,
       modelId, since, conversation ?? '', ...vis.args,
@@ -993,7 +996,7 @@ export class MemoryDO extends DurableObject<Env> {
    */
   selfNotesSince(modelId: string, since: number): ObservationRow[] {
     const rows = this.sql.exec(
-      `SELECT o.id, o.text, o.timestamp, o.source, o.tz FROM observations o JOIN observation_tags t ON t.observation_id = o.id
+      `SELECT o.id, o.text, o.timestamp, o.source, o.tz, o.agent FROM observations o JOIN observation_tags t ON t.observation_id = o.id
        WHERE t.model_id = ? AND COALESCE(o.recorded_at, o.timestamp) > ? AND o.source != 'self-edit'
        ORDER BY o.timestamp ASC, o.rowid ASC`,
       modelId, since,
@@ -1321,6 +1324,7 @@ function toObservationRow(r: Record<string, unknown>): ObservationRow {
     timestamp: r.timestamp as number,
     source: r.source as string,
     tz: (r.tz as string | null | undefined) ?? null,
+    agent: (r.agent as string | null | undefined) ?? null,
   };
 }
 

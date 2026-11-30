@@ -187,7 +187,7 @@ function formatSelfView(scope: AgentScope, modelId: string, shown: ModelRow, con
   const since = current ? `since your portrait was last edited (${localDate(current.createdAt, tz)})` : 'so far (you have no portrait yet)';
   const lines = [`_${notes.length} self note${notes.length === 1 ? '' : 's'} ${since}${kept.length < notes.length ? `; the newest ${kept.length} are below, recall reaches the rest` : ''}._`];
   if (notes.length > SELF_NOTES_HINT) lines.push(`_Portrait hint: that's more than ${SELF_NOTES_HINT}. When you have a moment, fold what has changed into your portrait with edit_self._`);
-  return `${formatPortrait(scope)}\n\n# Loaded model\n\n${formatModelView(shown, conf, [], kept, now, tz)}\n\n${lines.join('\n')}`;
+  return `${formatPortrait(scope)}\n\n# Loaded model\n\n${formatModelView(shown, conf, [], kept, now, tz, scope.agent)}\n\n${lines.join('\n')}`;
 }
 
 interface ToolDef {
@@ -445,7 +445,7 @@ const TOOLS: ToolDef[] = [
       try { qv = await memory.embed(query); }
       catch (e) { console.error('[recall] embed failed:', e); return 'Recall is temporarily unavailable (embedding error). Try again shortly.'; }
       const weight = (v: unknown, dflt: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : dflt);
-      return formatRecall(memory.searchObservations(qv, RECALL_LIMIT, weight(args.recency, RECALL_RECENCY), true, scope.agent, weight(args.summaries, RECALL_SUMMARIES)), memory.getTimezone());
+      return formatRecall(memory.searchObservations(qv, RECALL_LIMIT, weight(args.recency, RECALL_RECENCY), true, scope.agent, weight(args.summaries, RECALL_SUMMARIES)), memory.getTimezone(), scope.agent);
     },
   },
   {
@@ -456,7 +456,7 @@ const TOOLS: ToolDef[] = [
     handler: async (memory, _args, scope) => {
       const tz = memory.getTimezone();
       const blocks: string[] = [formatPortrait(scope), formatModelIndex(scope.models(), memory.modelActivity(), tz)];
-      const recent = formatRecentNotes(memory.recentObservations(RECENT_NOTES_COUNT, scope.agent), 6000, tz);
+      const recent = formatRecentNotes(memory.recentObservations(RECENT_NOTES_COUNT, scope.agent), 6000, tz, scope.agent);
       if (recent) blocks.push(`# Recent notes\n_Newest first — continuity across recent conversations._\n\n${recent}`);
       blocks.push(`_Dates and times are local to the user, currently ${tz} (it is ${localStamp(Date.now(), tz)} there); call set_timezone if they've moved. This is the map, not the memory — nothing is loaded yet. Pick every model relevant to this conversation and call \`load_model\` for each one (parallel calls are fine)._`);
       return blocks.filter(Boolean).join('\n\n');
@@ -503,7 +503,7 @@ const TOOLS: ToolDef[] = [
         if (fresh.length === 0) return `No changes in ${shownName} since ${sinceLabel}.\n${asOf}`;
         const chars = fresh.reduce((n, o) => n + o.text.length, 0);
         if (fresh.length < TIER0_MAX_OBS && chars < TIER0_MAX_CHARS) {
-          return `# What changed in ${shownName} since ${sinceLabel}\n_${fresh.length} new note${fresh.length > 1 ? 's' : ''}, newest first._\n\n${formatRecentNotes([...fresh].reverse(), 100_000, memory.getTimezone())}\n\n${asOf}`;
+          return `# What changed in ${shownName} since ${sinceLabel}\n_${fresh.length} new note${fresh.length > 1 ? 's' : ''}, newest first._\n\n${formatRecentNotes([...fresh].reverse(), 100_000, memory.getTimezone(), scope.agent)}\n\n${asOf}`;
         }
         lead = `_${fresh.length} new notes in ${shownName} since ${sinceLabel}, so here is the full current view._\n\n`;
       }
@@ -520,7 +520,7 @@ const TOOLS: ToolDef[] = [
       // Loading is also a growth trigger: catch up any pending tier-0 batches
       // or rollups in the background (bounded; a no-op when nothing's pending).
       memory.background(memory.maybeResummarize([model.name]));
-      return `${lead}# Loaded model\n\n${formatModelView(shown, conf, view.summaries, view.observations, now, memory.getTimezone())}\n\n${asOf}`;
+      return `${lead}# Loaded model\n\n${formatModelView(shown, conf, view.summaries, view.observations, now, memory.getTimezone(), scope.agent)}\n\n${asOf}`;
     },
   },
   {
