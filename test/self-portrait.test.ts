@@ -97,3 +97,17 @@ describe('self view: the portrait, then the notes since it (2026-11-30)', () => 
     expect((await stub.getSelfPortrait('reader'))?.text).toBe('I read with Eli.');
   });
 });
+
+describe('admin untag / retag', () => {
+  it('takes a tag off notes that have another, keeps it on notes that would be orphaned, and puts it back', async () => {
+    const u = user();
+    const stub = env.MEMORY_DO.get(env.MEMORY_DO.idFromName(u));
+    await stub.createModel('book-x', 'a book');
+    const a = await stub.addObservation('narrow note about book x', ['self', 'book-x'].map(n => n === 'self' ? 'self:coder' : n), 'direct', undefined);
+    await stub.ensureSelfModel('coder');
+    const b = await stub.addObservation('only on self', ['self:coder'], 'direct', undefined);
+    const ids = [(a as { id: string }).id, (b as { id: string }).id];
+    expect(await stub.untag('self:coder', ids)).toEqual({ removed: 1, kept: 1 });
+    expect(await stub.retag('self:coder', [ids[0]!])).toBe(1);
+  });
+});

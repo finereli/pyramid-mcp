@@ -1001,6 +1001,32 @@ export class MemoryDO extends DurableObject<Env> {
     return rows.map(toObservationRow);
   }
 
+  /**
+   * Take a model's tag off some notes (admin): the notes stay in the store
+   * under their other models; a note with no other tag keeps this one, so
+   * nothing is orphaned. Returns how many tags came off. Reversible by tagging
+   * again (bulk notes are never deleted).
+   */
+  untag(modelName: string, ids: string[]): { removed: number; kept: number } {
+    const m = this.getModel(modelName);
+    if (!m) return { removed: 0, kept: ids.length };
+    let removed = 0;
+    for (const id of ids) {
+      const others = (this.sql.exec('SELECT COUNT(*) AS c FROM observation_tags WHERE observation_id = ? AND model_id != ?', id, m.id).one() as { c: number }).c;
+      if (!others) continue;
+      removed += this.sql.exec('DELETE FROM observation_tags WHERE observation_id = ? AND model_id = ?', id, m.id).rowsWritten;
+    }
+    return { removed, kept: ids.length - removed };
+  }
+
+  /** Put a model's tag back on notes (admin): the undo for untag. */
+  retag(modelName: string, ids: string[]): number {
+    const m = this.getModel(modelName);
+    if (!m) return 0;
+    for (const id of ids) this.tagObservation(id, m.id);
+    return ids.length;
+  }
+
   /** Write an agent's portrait from outside a conversation (admin): a new version, and a note on its self saying so. */
   writePortrait(agent: string, text: string, why: string): number {
     this.ensureSelfModel(agent);

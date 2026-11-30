@@ -68,6 +68,14 @@ export async function adminHandler(request: Request, env: Env): Promise<Response
     return Response.json(await stubFor(userId).advanceAll({ model, maxCalls: maxCalls ?? 10 }));
   }
 
+  // Take a model's tag off notes (they stay under their other models), or put it back.
+  if ((url.pathname === '/admin/untag' || url.pathname === '/admin/retag') && request.method === 'POST') {
+    const { userId, model, ids } = (await request.json()) as { userId?: string; model?: string; ids?: string[] };
+    if (!userId || !model || !Array.isArray(ids)) return new Response('userId + model + ids[] (body) required', { status: 400 });
+    const stub = stubFor(userId);
+    return Response.json(url.pathname === '/admin/untag' ? await stub.untag(model, ids) : { retagged: await stub.retag(model, ids) });
+  }
+
   // Write an agent's self-portrait from outside a conversation: a new version
   // (every version is kept) and a note on its self. For seeding a portrait the
   // agent wrote elsewhere, with the person's go.
