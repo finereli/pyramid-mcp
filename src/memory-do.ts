@@ -316,16 +316,37 @@ export class MemoryDO extends DurableObject<Env> {
       if (!vault) return 'wrong-key';
       this.vault = vault;
     } else {
+      // A restore point first: Durable Object SQLite keeps 30 days of point-in-time
+      // history, and this bookmark is the moment before sealing (/admin/restore).
+      try { this.setConfig('pre_seal_bookmark', await this.ctx.storage.getCurrentBookmark()); }
+      catch (e) { console.log('[unlock] no bookmark (local dev?):', String(e)); }
       const { record, vault } = createVault(key);
+      const started = Date.now();
       this.ctx.storage.transactionSync(() => {
-        this.sealInPlace(vault);
+        const { rows } = this.sealInPlace(vault);
         this.setConfig('vault', JSON.stringify(record));
+        console.log('[unlock] sealed', { rows, ms: Date.now() - started });
       });
       this.vault = vault;
     }
     this.vaultKey = keyB64;
     this.vaultUntil = Date.now() + VAULT_TTL_MS;
     return 'ok';
+  }
+
+  /** The restore point taken just before this pyramid was sealed, if any. */
+  preSealBookmark(): string | null {
+    return this.getConfig('pre_seal_bookmark') ?? null;
+  }
+
+  /**
+   * Roll this pyramid's storage back to a bookmark (point-in-time recovery,
+   * up to 30 days back) and restart the object. The undo for a bad migration:
+   * restoring the pre-seal bookmark returns it to plain, as it was.
+   */
+  async restoreTo(bookmark: string): Promise<void> {
+    await this.ctx.storage.onNextSessionRestoreBookmark(bookmark);
+    this.ctx.abort('restoring to a bookmark');
   }
 
   /** Forget the key now, as if VAULT_TTL_MS had passed. */
@@ -351,11 +372,20 @@ export class MemoryDO extends DurableObject<Env> {
       this.sql.exec('UPDATE models SET name = ?, description = ? WHERE id = ?', v.sealName(m.name), plain(m.description) ? v.sealText(m.description, 'model.desc') : m.description as null, m.id);
       rows++;
     }
+    // In pages by rowid: a big pyramid's vectors (4 KB each) don't all fit in a
+    // Durable Object's memory at once, let alone next to their sealed copies.
     for (const [table, textField, vecField] of [['observations', 'obs.text', 'obs.vec'], ['summaries', 'sum.text', 'sum.vec']] as const) {
-      for (const r of this.sql.exec(`SELECT id, text, embedding FROM ${table} WHERE typeof(text) = 'text'`).toArray() as Array<{ id: string; text: string; embedding: ArrayBuffer | null }>) {
-        const vec = r.embedding && r.embedding.byteLength % 4 === 0 ? v.sealBytes(r.embedding, vecField) : r.embedding;
-        this.sql.exec(`UPDATE ${table} SET text = ?, embedding = ? WHERE id = ?`, v.sealText(r.text, textField), vec, r.id);
-        rows++;
+      let after = -1;
+      for (;;) {
+        const page = this.sql.exec(`SELECT rowid AS r, id, text, embedding FROM ${table} WHERE rowid > ? AND typeof(text) = 'text' ORDER BY rowid LIMIT 200`, after)
+          .toArray() as Array<{ r: number; id: string; text: string; embedding: ArrayBuffer | null }>;
+        if (page.length === 0) break;
+        for (const row of page) {
+          const vec = row.embedding && row.embedding.byteLength % 4 === 0 ? v.sealBytes(row.embedding, vecField) : row.embedding;
+          this.sql.exec(`UPDATE ${table} SET text = ?, embedding = ? WHERE id = ?`, v.sealText(row.text, textField), vec, row.id);
+          rows++;
+        }
+        after = page[page.length - 1]!.r;
       }
     }
     for (const r of this.sql.exec("SELECT id, text, why FROM self_portrait WHERE typeof(text) = 'text'").toArray() as Array<{ id: number; text: string; why: string }>) {

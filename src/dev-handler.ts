@@ -57,7 +57,7 @@ export async function adminHandler(request: Request, env: Env): Promise<Response
   // write it from here, even while a request of theirs has it open. Only
   // whether it is sealed, and wiping it, stay available.
   const { userId: target } = (await request.clone().json().catch(() => ({}))) as { userId?: string };
-  if (target && url.pathname !== '/admin/reset' && url.pathname !== '/admin/sealed') {
+  if (target && !['/admin/reset', '/admin/sealed', '/admin/restore'].includes(url.pathname)) {
     if (await stubFor(target).isEncrypted()) {
       return Response.json({ error: 'sealed', message: 'This pyramid is encrypted. Run this as its owner (with their token), not from /admin.' }, { status: 409 });
     }
@@ -67,7 +67,16 @@ export async function adminHandler(request: Request, env: Env): Promise<Response
   if (url.pathname === '/admin/sealed' && request.method === 'POST') {
     if (!target) return new Response('userId (body) required', { status: 400 });
     const stub = stubFor(target);
-    return Response.json({ encrypted: await stub.isEncrypted(), plainValues: await stub.plainValueCount() });
+    return Response.json({ encrypted: await stub.isEncrypted(), plainValues: await stub.plainValueCount(), preSealBookmark: await stub.preSealBookmark() });
+  }
+
+  // Destructive: roll a pyramid back to a bookmark (e.g. preSealBookmark from
+  // /admin/sealed, which undoes the sealing). Requires confirm:true.
+  if (url.pathname === '/admin/restore' && request.method === 'POST') {
+    const { bookmark, confirm } = (await request.clone().json()) as { bookmark?: string; confirm?: boolean };
+    if (!target || !bookmark || confirm !== true) return new Response('userId + bookmark + confirm:true (body) required', { status: 400 });
+    await stubFor(target).restoreTo(bookmark).catch(() => undefined); // the object restarts mid-call
+    return Response.json({ restored: bookmark });
   }
 
   if (url.pathname === '/admin/seed' && request.method === 'POST') {

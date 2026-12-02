@@ -119,6 +119,6 @@ describe('encryption at rest', () => {
     await u.unlock(newKey()); // a request of the owner's has it open right now
     expect((await admin('/admin/model', { userId: name, model: 'yael' })).status).toBe(409);
     expect((await admin('/admin/seed', { userId: name, models: [], observations: [] })).status).toBe(409);
-    expect(await (await admin('/admin/sealed', { userId: name })).json()).toEqual({ encrypted: true, plainValues: 0 });
+    expect(await (await admin('/admin/sealed', { userId: name })).json()).toMatchObject({ encrypted: true, plainValues: 0 });
   });
 });
