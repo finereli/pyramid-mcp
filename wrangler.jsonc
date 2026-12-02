@@ -31,10 +31,16 @@
   // Create with: wrangler kv namespace create OAUTH_KV → paste the id here.
   "kv_namespaces": [
     { "binding": "OAUTH_KV", "id": "e03653aa5a5a405b962874c375879174" }
+  ],
+
+  // finereli-login's KeyApi: trades a Slow Reader token for the reader's Pyramid
+  // key (api.ts). Sign-in itself goes through login.finereli.com (oauth.ts).
+  "services": [
+    { "binding": "LOGIN", "service": "finereli-login", "entrypoint": "KeyApi" }
   ]
 
-  // Secrets (set via `wrangler secret put`; never commit):
-  //   GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET — Google OAuth client
-  // Local dev (.dev.vars, gitignored): DEV_AUTH=true + OPENAI_API_KEY
+  // Secrets (set via `wrangler secret put`; never commit): ADMIN_TOKEN.
+  // Sign-in needs no secret here: finereli-login holds the Google client and
+  // the master key. Local dev (.dev.vars, gitignored): DEV_AUTH=true.
   // See SETUP.md.
 }

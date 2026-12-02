@@ -22,7 +22,9 @@ The same primitives as Glopus memory, minus the parts that required owning the c
 
 ## 3. Tenancy & auth
 
-- Google OAuth via `@cloudflare/workers-oauth-provider`. Authenticated `sub` → DO name.
+- Sign-in through finereli-login (login.finereli.com), fronted by `@cloudflare/workers-oauth-provider`. Authenticated Google `sub` → DO name (the same `sub` the earlier direct Google sign-in used, so no pyramid moved).
+- **Encryption at rest (Dec 2026, `src/vault.ts`).** The login service hands this server the person's key for Pyramid (`/exchange` with `key: true, keyVersion: 2`: HKDF of its master secret, Pyramid's origin, the `sub`). A random data key per pyramid is stored only wrapped under it (`config.vault`). The person's key lives in the OAuth grant's props, which the provider seals under the grant's tokens, and reaches the DO in `x-pyramid-key` on each request; Slow Reader's calls get it from finereli-login's `KeyApi` binding, which allows `read.finereli.com -> Pyramid`. The DO keeps the opened vault in memory for 10 minutes after the last keyed request, so background synthesis can finish, and never writes it down. Sealed: observation and summary text and vectors, model names (deterministically, so `WHERE name = ?` and UNIQUE still work; it reveals only which rows share a name) and descriptions, portrait text and why. Plain: ids, timestamps, tags, provenance, counts, timezones, agent and conversation ids, and `models.self_agent` (which agent a self model belongs to, so visibility checks need no names). A plain pyramid is sealed in place, in one transaction with the vault record, the first time a key arrives; grants from before carry no key and get a 401, which sends clients through sign-in again. Recall decrypts every vector it scores (about 240 ms for 8,000 notes, against 60 ms plain) and opens only the texts it returns.
+- **What encryption costs the operator.** Anything that reads a pyramid needs its owner's key, which only comes with their requests. `/admin` refuses a sealed pyramid (except `/admin/sealed` and `/admin/reset`), even while the owner has it open. So backfills run as the owner (with their token), and a change to the pyramid algorithm rolls out lazily: summaries build in the background of the owner's own calls, as they always have, so a new version rebuilds a model's stale summaries when its owner next touches it.
 - No conversation tracking. Memory is global across conversations per principal.
 - A new user signing in creates a fresh DO seeded with the five base models. One user's data is physically isolated from another's.
 
@@ -153,7 +155,7 @@ Recording threshold, by instruction rather than quota: *"Anything you don't reco
 
 ## 8. Operations
 
-Token-gated admin endpoints (`x-admin-token`), all taking `userId` (the Google `sub`; discoverable from the `grant:` keys in the OAuth KV):
+Token-gated admin endpoints (`x-admin-token`), all taking `userId` (the Google `sub`; discoverable from the `grant:` keys in the OAuth KV). On a sealed pyramid they all answer 409 except `/admin/sealed` (whether it is sealed, and how many values are still plain: 0 after the migration) and `/admin/reset`:
 
 - `/admin/stats` - the `memory_stats` data as JSON.
 - `/admin/model {model}` - full export: model row, every summary with its sources, every observation, unsummarized ids. The verification tool.

@@ -19,20 +19,21 @@ When I hit 40 I started noticing my memory fade - names, conversations, the text
 Pyramid runs on your own Cloudflare account - your memory is yours, not a vendor's.
 
 1. **Deploy** to Cloudflare Workers (one `wrangler deploy`).
-2. **Sign in** once with Google - that identity is the only thing that keys your memory.
+2. **Sign in** once with Google, through [finereli-login](https://login.finereli.com) - that identity keys your memory, and the key it hands over encrypts it.
 3. **No API key to bring.** Embeddings and summaries run on Cloudflare Workers AI, billed to your own account.
 4. **Connect your agent** to `https://<your-worker>/mcp`. In Claude:
    ```bash
    claude mcp add --transport http pyramid https://<your-worker>/mcp
    ```
 
-Full walkthrough - Google OAuth client, KV namespace, secrets - in **[SETUP.md](./SETUP.md)**. To try it locally first with no OAuth, see [Develop](#develop) below.
+Full walkthrough - login service, KV namespace, secrets - in **[SETUP.md](./SETUP.md)**. To try it locally first with no OAuth, see [Develop](#develop) below.
 
 ## How it works
 
 The pitch above is the experience; this is the machinery.
 
 - **One Durable Object per person.** All of your memory - notes, models, summaries - lives in a single Cloudflare Durable Object keyed by your Google identity. Nothing is shared across users.
+- **Encrypted at rest.** Every note, summary, model name, portrait and embedding is stored sealed with AES-256-GCM under a per-person data key. That key is stored only wrapped under your key from the login service, which Pyramid holds only while a request of yours is running (inside your OAuth grant, which is itself sealed under your token). A leaked database or a look inside Cloudflare shows nothing readable. The honest limits: whoever runs the login service can derive your key, and the server reads your memory while it works (synthesis sends text to Workers AI). Encryption at rest, not end-to-end. See `src/vault.ts`.
 - **Mental models, not a flat log.** The agent tags each observation to one or more models (people, projects, themes). Recent notes are kept verbatim; older ones are summarized upward into a small, durable pyramid per model.
 - **Recall is two moves.** The agent loads the models relevant to the topic, and vector search (Workers AI `bge-m3` embeddings, brute-force cosine inside the DO) pulls the matching raw notes for receipts.
 - **Agent-authored, so it doesn't drift.** The agent decides what's worth recording and when, guided by the server's MCP `instructions`. No separate extraction model second-guesses it.

@@ -13,9 +13,14 @@
  * (index.ts), never from the internet: accepting another app's tokens is a
  * deliberate exception to finereli-login's one-app scoping, so a leaked Slow
  * Reader token alone can't open a pyramid.
+ *
+ * The pyramid is sealed with the person's Pyramid key, and Slow Reader never
+ * holds it: Pyramid trades the reader's token for it at finereli-login's
+ * KeyApi (env.LOGIN), which allows read.finereli.com -> Pyramid (KEY_SHARES).
  */
 import type { Env } from './index.js';
 import { AGENT_HEADER } from './agents.js';
+import { KEY_HEADER } from './memory-do.js';
 import { verifyLogin, type LoginClaims } from './verify-login.js';
 
 /** Apps whose finereli-login tokens Pyramid accepts, and the agent each one is. */
@@ -24,6 +29,11 @@ export const AGENTS: Readonly<Record<string, string>> = {
 };
 
 export type Verify = (request: Request) => Promise<LoginClaims | null>;
+
+/** What finereli-login's KeyApi answers (see finereli-login src/keys.ts). */
+export type KeyReply =
+  | { ok: true; sub: string; app: string; key: string; keyVersion: number }
+  | { ok: false; error: string };
 
 // LOGIN_ISSUER: a stand-in login service, for local tests only (unset in production).
 const verifyAgentToken = (env: Env): Verify => (request) => verifyLogin(request, { audience: Object.keys(AGENTS), issuer: env.LOGIN_ISSUER || undefined });
@@ -35,6 +45,16 @@ export async function apiHandler(request: Request, env: Env, verify: Verify = ve
   if (!user || !agent) return Response.json({ error: 'unauthorized' }, { status: 401 });
   const forwarded = new Request(request);
   forwarded.headers.set(AGENT_HEADER, agent);
+  forwarded.headers.delete(KEY_HEADER);
+  if (env.LOGIN) {
+    const token = (request.headers.get('authorization') ?? '').replace(/^Bearer /i, '');
+    const r = await env.LOGIN.key(token, env.PUBLIC_ORIGIN || 'https://pyramid.finereli.com');
+    if (!r.ok || r.sub !== user.sub) {
+      console.error('api:key', { error: r.ok ? 'sub_mismatch' : r.error });
+      return Response.json({ error: 'no_key' }, { status: 401 });
+    }
+    forwarded.headers.set(KEY_HEADER, r.key);
+  }
   forwarded.headers.delete('authorization');
   return env.MEMORY_DO.get(env.MEMORY_DO.idFromName(user.sub)).fetch(forwarded);
 }

@@ -1,32 +1,56 @@
 /**
- * Production auth — Google as the upstream IdP, fronted by
- * @cloudflare/workers-oauth-provider. Two handlers wired in index.ts:
+ * Production auth: finereli-login (login.finereli.com) says who someone is and
+ * hands this server their data key, fronted by @cloudflare/workers-oauth-provider.
+ * Two handlers wired in index.ts:
  *
- *   - googleAuthHandler (defaultHandler): the authorization UI. /authorize
- *     redirects to Google; /callback exchanges the code and completes the OAuth
- *     grant. No BYOK step — embedding + synthesis run on Workers AI (env.AI),
- *     billed to the account, so memory works the moment a user signs in.
- *   - mcpApiHandler (apiHandler): token-protected /mcp. The authenticated
- *     principal (Google `sub`, in ctx.props.userId) keys the MemoryDO, and the
- *     grant's agent (ctx.props.agent, from the client's registered name) picks
- *     the self model. See agents.ts.
+ *   - loginAuthHandler (defaultHandler): the authorization UI. /authorize
+ *     sends the browser to the login service; /callback trades its one-time
+ *     code (server to server) for the person's Google id and their key for
+ *     this app (version 2), opens their pyramid with it, and completes the
+ *     OAuth grant with the key in its props. The provider keeps props sealed
+ *     under the grant's tokens, so the key is only readable while one of
+ *     their requests is running.
+ *   - mcpApiHandler (apiHandler): token-protected /mcp. The principal (Google
+ *     `sub`, in ctx.props.userId) keys the MemoryDO, the grant's agent picks
+ *     the self model (agents.ts), and the key rides to the DO in KEY_HEADER.
  *
- * UNTESTED until deployed with real Google credentials — see SETUP.md.
+ * Google `sub` is the same id Pyramid's earlier direct Google sign-in used, so
+ * everyone keeps their pyramid. Grants from before carry no key and get a 401,
+ * which sends the client through sign-in again.
  */
 import type { Env } from './index.js';
 import { landingResponse } from './landing.js';
 import { AGENT_HEADER, DEFAULT_AGENT, agentForClient, isValidAgent } from './agents.js';
+import { KEY_HEADER } from './memory-do.js';
 
-const GOOGLE_AUTH = 'https://accounts.google.com/o/oauth2/v2/auth';
-const GOOGLE_TOKEN = 'https://oauth2.googleapis.com/token';
-const GOOGLE_USERINFO = 'https://openidconnect.googleapis.com/v1/userinfo';
+const loginService = (env: Env) => (env.LOGIN_URL || 'https://login.finereli.com').replace(/\/+$/, '');
+const LOGIN_COOKIE = 'pyramid_login';
+const PENDING_TTL = 600;
 
-const b64urlEncode = (o: unknown) => btoa(JSON.stringify(o)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const b64urlDecode = (s: string) => JSON.parse(atob(s.replace(/-/g, '+').replace(/_/g, '/')));
+function plain(title: string, body: string, status: number): Response {
+  return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><body style="font:16px/1.5 system-ui;max-width:32rem;margin:15vh auto;padding:0 16px"><h1 style="font-size:1.3rem">${title}</h1><p>${body}</p>`, { status, headers: { 'content-type': 'text/html; charset=utf-8' } });
+}
 
-// ---------- defaultHandler: Google auth UI ----------
+function cookie(request: Request, name: string): string | null {
+  const m = new RegExp(`(?:^|;\\s*)${name}=([^;]+)`).exec(request.headers.get('cookie') ?? '');
+  return m ? m[1]! : null;
+}
 
-export const googleAuthHandler = {
+/** Trade the login service's one-time code for who this is and their key for this app. */
+async function redeem(env: Env, code: string): Promise<{ sub: string; email?: string; key: string } | null> {
+  const res = await fetch(`${loginService(env)}/exchange`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ code, key: true, keyVersion: 2 }),
+  });
+  if (!res.ok) { console.error('oauth:exchange', { status: res.status, body: (await res.text()).slice(0, 200) }); return null; }
+  const body = (await res.json()) as { key?: string; user?: { sub?: string; email?: string } };
+  return body.key && body.user?.sub ? { sub: body.user.sub, email: body.user.email, key: body.key } : null;
+}
+
+// ---------- defaultHandler: sign-in through finereli-login ----------
+
+export const loginAuthHandler = {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const origin = url.origin;
@@ -36,65 +60,50 @@ export const googleAuthHandler = {
       return landingResponse();
     }
 
-    // 1. MCP client begins auth → stash the parsed OAuth request in Google's state.
+    // 1. MCP client begins auth → park the OAuth request, send the browser to the login service.
+    //    The cookie ties the way back to this browser, so a link someone else started can't
+    //    sign this browser into their pyramid.
     if (url.pathname === '/authorize') {
       const oauthReq = await env.OAUTH_PROVIDER.parseAuthRequest(request);
-      const g = new URL(GOOGLE_AUTH);
-      g.searchParams.set('client_id', env.GOOGLE_CLIENT_ID);
-      g.searchParams.set('redirect_uri', `${origin}/callback`);
-      g.searchParams.set('response_type', 'code');
-      g.searchParams.set('scope', 'openid email profile');
-      g.searchParams.set('access_type', 'online');
-      g.searchParams.set('state', b64urlEncode(oauthReq));
-      return Response.redirect(g.toString(), 302);
+      const p = crypto.randomUUID();
+      await env.OAUTH_KV.put(`login:${p}`, JSON.stringify(oauthReq), { expirationTtl: PENDING_TTL });
+      const back = `${origin}/callback?p=${p}`;
+      const res = new Response(null, { status: 302, headers: { location: `${loginService(env)}/start?return=${encodeURIComponent(back)}` } });
+      res.headers.append('set-cookie', `${LOGIN_COOKIE}=${p}; Path=/callback; Max-Age=${PENDING_TTL}; HttpOnly; Secure; SameSite=Lax`);
+      return res;
     }
 
-    // 2. Google redirects back → exchange code, then complete the OAuth grant.
+    // 2. The login service sends the browser back with a one-time code.
     if (url.pathname === '/callback') {
-      const code = url.searchParams.get('code');
-      const state = url.searchParams.get('state');
-      if (!code || !state) return new Response('Missing code/state', { status: 400 });
+      const p = url.searchParams.get('p') ?? '';
+      const saved = p && cookie(request, LOGIN_COOKIE) === p ? await env.OAUTH_KV.get(`login:${p}`) : null;
+      if (!saved) return plain('Sign-in expired', 'Start again from the app that asked.', 400);
+      await env.OAUTH_KV.delete(`login:${p}`);
+      const code = url.searchParams.get('finereli_code');
+      if (!code) return plain('Sign-in cancelled', 'Start again from the app that asked.', 400);
+      const person = await redeem(env, code);
+      if (!person) return plain('Sign-in failed', 'The login service did not accept that sign-in. Start again from the app that asked.', 400);
 
-      const tokenRes = await fetch(GOOGLE_TOKEN, {
-        method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          code,
-          client_id: env.GOOGLE_CLIENT_ID,
-          client_secret: env.GOOGLE_CLIENT_SECRET,
-          redirect_uri: `${origin}/callback`,
-          grant_type: 'authorization_code',
-        }),
-      });
-      if (!tokenRes.ok) {
-        const body = await tokenRes.text();
-        console.error('oauth:token-exchange', { status: tokenRes.status, body });
-        return new Response(`Google token exchange failed: ${body}`, { status: 502 });
+      // Open the pyramid now: a first sign-in seals it here, and a key that
+      // doesn't fit is better found before the client has a grant.
+      const stub = env.MEMORY_DO.get(env.MEMORY_DO.idFromName(person.sub));
+      if ((await stub.unlock(person.key)) !== 'ok') {
+        console.error('oauth:wrong-key', { sub: person.sub });
+        return plain('Sign-in failed', 'Your memory is sealed with a different key than the login service gave. Nothing was changed.', 403);
       }
-      const { access_token } = (await tokenRes.json()) as { access_token: string };
 
-      const infoRes = await fetch(GOOGLE_USERINFO, { headers: { Authorization: `Bearer ${access_token}` } });
-      if (!infoRes.ok) {
-        console.error('oauth:userinfo', { status: infoRes.status });
-        return new Response('Google userinfo failed', { status: 502 });
-      }
-      const { sub, email } = (await infoRes.json()) as { sub: string; email: string };
-
-      // The agent is the MCP client's registered name, looked up from the
-      // client id (not taken from state, which round-trips through the browser).
-      const oauthReq = b64urlDecode(state) as { clientId: string };
+      // The agent is the MCP client's registered name, looked up from the client id.
+      const oauthReq = JSON.parse(saved) as { clientId: string };
       const client = await env.OAUTH_PROVIDER.lookupClient(oauthReq.clientId);
       const agent = agentForClient(client?.clientName);
       console.log('oauth:grant', { clientName: client?.clientName ?? null, agent });
 
-      // No BYOK step — Workers AI (env.AI) handles embedding + synthesis, so we
-      // complete the grant straight away.
       const { redirectTo } = await env.OAUTH_PROVIDER.completeAuthorization({
         request: oauthReq as never,
-        userId: sub,
+        userId: person.sub,
         scope: ['memory'],
-        metadata: { email, agent },
-        props: { userId: sub, email, agent },
+        metadata: { agent },
+        props: { userId: person.sub, agent, key: person.key },
       });
       return Response.redirect(redirectTo, 302);
     }
@@ -109,17 +118,25 @@ export const mcpApiHandler = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname !== '/mcp') return new Response('Not found', { status: 404 });
-    const props = (ctx as unknown as { props?: { userId?: string; agent?: string } }).props;
+    const props = (ctx as unknown as { props?: { userId?: string; agent?: string; key?: string } }).props;
     const userId = props?.userId;
     if (!userId) {
       console.error('mcp:auth', { error: 'no userId in token props' });
       return new Response('Unauthorized', { status: 401 });
+    }
+    // A grant from before encryption carries no key: send the client through sign-in again.
+    if (!props.key) {
+      return new Response('Sign in again: Pyramid now encrypts your memory and needs a fresh sign-in.', {
+        status: 401,
+        headers: { 'www-authenticate': 'Bearer error="invalid_token", error_description="sign in again"' },
+      });
     }
     // Grants from before agents carry none: they're DEFAULT_AGENT. Always
     // overwrite the header so a client can't name its own agent.
     const agent = props.agent && isValidAgent(props.agent) ? props.agent : DEFAULT_AGENT;
     const forwarded = new Request(request);
     forwarded.headers.set(AGENT_HEADER, agent);
+    forwarded.headers.set(KEY_HEADER, props.key);
     try {
       const stub = env.MEMORY_DO.get(env.MEMORY_DO.idFromName(userId));
       return await stub.fetch(forwarded);

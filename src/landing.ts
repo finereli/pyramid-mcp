@@ -76,12 +76,12 @@ const LANDING_HTML = `<!doctype html>
     <h2>Connect your agent</h2>
     <p>Pyramid is a remote MCP server. Point any MCP-capable agent at it and it gains the memory described above.</p>
     <pre><code>claude mcp add --transport http pyramid https://pyramid.finereli.com/mcp</code></pre>
-    <p>You sign in with Google once - that's it. Embeddings and synthesis run on Cloudflare Workers AI, so there's no API key to bring; your memory is yours, stored only in your own object.</p>
+    <p>You sign in with Google once - that's it. Embeddings and synthesis run on Cloudflare Workers AI, so there's no API key to bring; your memory is yours, stored only in your own object, and encrypted with a key that only arrives with your own requests.</p>
     <ul class="how">
       <li>The agent decides what's worth keeping and files each note under the people, projects, and themes in your life.</li>
       <li>Recent notes stay word for word; older ones are synthesized upward into the story of each thread - sharp up close, meaning at a distance.</li>
       <li>Ask for something specific and it pulls the exact note; the rest stays out of the way.</li>
-      <li>One memory per person, no API keys to bring, open source.</li>
+      <li>One memory per person, encrypted at rest, no API keys to bring, open source.</li>
     </ul>
   </section>
 

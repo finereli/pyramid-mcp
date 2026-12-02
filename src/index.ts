@@ -4,8 +4,9 @@
  * Two auth modes:
  *   - DEV_AUTH=true (.dev.vars only): header-based dev auth (dev-handler.ts).
  *     Used for local development and the eval/seed scripts.
- *   - otherwise: Google OAuth via @cloudflare/workers-oauth-provider (oauth.ts).
- *     The authenticated principal keys the per-user MemoryDO. Embedding and
+ *   - otherwise: sign-in through finereli-login, fronted by
+ *     @cloudflare/workers-oauth-provider (oauth.ts). The principal keys the
+ *     per-user MemoryDO, and the person's key (vault.ts) opens it. Embedding and
  *     synthesis run on Workers AI (env.AI) — no per-user key. See SETUP.md.
  */
 import { WorkerEntrypoint } from 'cloudflare:workers';
@@ -13,7 +14,8 @@ import { OAuthProvider } from '@cloudflare/workers-oauth-provider';
 import type { OAuthHelpers } from '@cloudflare/workers-oauth-provider';
 import { MemoryDO } from './memory-do.js';
 import { devHandler, adminHandler } from './dev-handler.js';
-import { googleAuthHandler, mcpApiHandler } from './oauth.js';
+import { loginAuthHandler, mcpApiHandler } from './oauth.js';
+import type { KeyReply } from './api.js';
 import { apiHandler } from './api.js';
 
 export { MemoryDO };
@@ -34,8 +36,12 @@ export interface Env {
   OAUTH_KV: KVNamespace;
   OAUTH_PROVIDER: OAuthHelpers;
   AI: Ai;
-  GOOGLE_CLIENT_ID: string;
-  GOOGLE_CLIENT_SECRET: string;
+  /** finereli-login's KeyApi, through a service binding: the person's key for the API path (api.ts). */
+  LOGIN?: { key(token: string, app?: string, version?: number): Promise<KeyReply> };
+  /** The login service's address. Defaults to https://login.finereli.com. */
+  LOGIN_URL?: string;
+  /** This app's origin as the login service knows it (the key's salt). Defaults to https://pyramid.finereli.com. */
+  PUBLIC_ORIGIN?: string;
   DEV_AUTH?: string;
   ADMIN_TOKEN?: string;
   LOGIN_ISSUER?: string; // a stand-in login service, for local tests only
@@ -53,7 +59,7 @@ const oauthProvider = new OAuthProvider({
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   apiHandler: mcpApiHandler as any,
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  defaultHandler: googleAuthHandler as any,
+  defaultHandler: loginAuthHandler as any,
   authorizeEndpoint: '/authorize',
   tokenEndpoint: '/token',
   clientRegistrationEndpoint: '/register',

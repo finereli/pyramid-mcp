@@ -7,6 +7,11 @@
  * inline as blobs and searched by brute-force cosine in JS (see vector-search,
  * Task #3) — no external store, so 100% of a user's data lives in this object.
  *
+ * Encrypted at rest (vault.ts): once a request has brought the person's key,
+ * every text, model name and description, portrait and embedding is stored
+ * sealed. A pyramid made before encryption is sealed in place the first time
+ * a key arrives. Without a key (dev auth, tests) values stay plain.
+ *
  * This module owns the storage layer (schema + CRUD). The MCP transport,
  * embeddings, recall, summarization, and the read tools (load_memory / load_model) build on top of it in
  * later tasks.
@@ -17,6 +22,21 @@ import { synthesize, looksLikeReasoning } from './synth.js';
 import { embed, embedOne, EMBEDDING_DIM } from './embeddings.js';
 import { batchTier0, batchRollup, buildTier0Job, buildRollupJob, stubSynthesize, type SynthJob } from './pyramid.js';
 import { AGENT_HEADER, CONVERSATION_HEADER, DEFAULT_AGENT, isSelfModel, isValidAgent, selfModelName } from './agents.js';
+import { createVault, openVault, personKey, SEAL_OVERHEAD, type Field, type Vault, type VaultRecord } from './vault.js';
+
+/** The person's finereli-login key for this app, set by the Worker on every request (and stripped from clients'). */
+export const KEY_HEADER = 'x-pyramid-key';
+
+/** How long an unlocked vault stays in memory after the last request that carried the key. */
+const VAULT_TTL_MS = 10 * 60 * 1000;
+
+/** Thrown when an encrypted pyramid is used without the person's key. */
+export class LockedError extends Error {
+  constructor() { super('This memory is encrypted and the request carried no key. Sign in again.'); }
+}
+
+/** A text column's length in characters, or near it: a sealed value's bytes less the seal. */
+const textLen = (col: string) => `(LENGTH(${col}) - CASE WHEN typeof(${col}) = 'blob' THEN ${SEAL_OVERHEAD} ELSE 0 END)`;
 
 export interface Env {
   MEMORY_DO: DurableObjectNamespace<MemoryDO>;
@@ -140,7 +160,7 @@ export class MemoryDO extends DurableObject<Env> {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.migrate();
-    this.backfillSummaryStats();
+    try { this.backfillSummaryStats(); } catch (e) { if (!(e instanceof LockedError)) throw e; }
     this.ensureSeedModels();
   }
 
@@ -149,7 +169,14 @@ export class MemoryDO extends DurableObject<Env> {
    * Worker names the calling agent in AGENT_HEADER (overwriting anything the
    * client sent); no header means a pre-agent grant, DEFAULT_AGENT.
    */
-  override fetch(request: Request): Promise<Response> {
+  override async fetch(request: Request): Promise<Response> {
+    const key = request.headers.get(KEY_HEADER);
+    if (key && (await this.unlock(key)) === 'wrong-key') {
+      return Response.json({ error: 'wrong_key', message: 'This memory was sealed with a different key.' }, { status: 403 });
+    }
+    if (!key && this.isEncrypted() && !this.activeVault()) {
+      return Response.json({ error: 'locked', message: new LockedError().message }, { status: 401 });
+    }
     const named = request.headers.get(AGENT_HEADER)?.trim().toLowerCase();
     const agent = named && isValidAgent(named) ? named : DEFAULT_AGENT;
     this.ensureSelfModel(agent);
@@ -234,16 +261,151 @@ export class MemoryDO extends DurableObject<Env> {
     // can give a conversation what's new to it. NULL for notes from before.
     try { this.sql.exec('ALTER TABLE observations ADD COLUMN conversation TEXT'); } catch { /* already present */ }
     try { this.sql.exec('ALTER TABLE observations ADD COLUMN recorded_at INTEGER'); } catch { /* already present */ }
+    // Which agent a self model belongs to, so queries can tell self models
+    // apart without reading names (which are sealed once a pyramid is).
+    try { this.sql.exec('ALTER TABLE models ADD COLUMN self_agent TEXT'); } catch { /* already present */ }
     const owned = selfModelName(DEFAULT_AGENT);
     if (this.sql.exec('SELECT 1 FROM models WHERE name = ?', owned).toArray().length === 0) {
       this.sql.exec('UPDATE models SET name = ? WHERE name = ?', owned, 'self');
     }
+    this.sql.exec("UPDATE models SET self_agent = substr(name, 6) WHERE self_agent IS NULL AND typeof(name) = 'text' AND name LIKE 'self:%'");
     // Migration from the time-window pyramid (pre Aug 2026): a summary without
     // provenance rows is invalid in this design — nothing can be covered by it
     // and nothing can roll it up. Drop any such rows; the pyramid regrows
     // incrementally from the observations. Idempotent and cheap.
     this.sql.exec('DELETE FROM summaries WHERE NOT EXISTS (SELECT 1 FROM summary_sources ss WHERE ss.summary_id = summaries.id)');
   }
+
+  // ---------- Encryption ----------
+
+  private vault: Vault | null = null;
+  private vaultKey = '';
+  private vaultUntil = 0;
+
+  /** Whether this pyramid has been sealed (it then never goes back). */
+  isEncrypted(): boolean {
+    return this.getConfig('vault') !== undefined;
+  }
+
+  /** The unlocked vault, if a request brought the key in the last VAULT_TTL_MS. */
+  private activeVault(): Vault | null {
+    if (this.vault && Date.now() > this.vaultUntil) { this.vault = null; this.vaultKey = ''; }
+    return this.vault;
+  }
+
+  /** The vault to seal and open with: null for a plain pyramid, LockedError for a sealed one without a key. */
+  private v(): Vault | null {
+    const v = this.activeVault();
+    if (v) return v;
+    if (this.isEncrypted()) throw new LockedError();
+    return null;
+  }
+
+  /**
+   * Open this pyramid with the person's key (base64url, from finereli-login).
+   * The first time ever, make the vault and seal every existing row in place,
+   * in one transaction with the vault record, so a pyramid is never half sealed.
+   */
+  async unlock(keyB64: string): Promise<'ok' | 'wrong-key'> {
+    if (this.vault && keyB64 === this.vaultKey) { this.vaultUntil = Date.now() + VAULT_TTL_MS; return 'ok'; }
+    const key = personKey(keyB64);
+    if (!key) return 'wrong-key';
+    const raw = this.getConfig('vault');
+    if (raw) {
+      const vault = openVault(key, JSON.parse(raw) as VaultRecord);
+      if (!vault) return 'wrong-key';
+      this.vault = vault;
+    } else {
+      const { record, vault } = createVault(key);
+      this.ctx.storage.transactionSync(() => {
+        this.sealInPlace(vault);
+        this.setConfig('vault', JSON.stringify(record));
+      });
+      this.vault = vault;
+    }
+    this.vaultKey = keyB64;
+    this.vaultUntil = Date.now() + VAULT_TTL_MS;
+    return 'ok';
+  }
+
+  /** Forget the key now, as if VAULT_TTL_MS had passed. */
+  lock(): void {
+    this.vault = null; this.vaultKey = ''; this.vaultUntil = 0;
+  }
+
+  /** How many sensitive values are stored plain. 0 for a sealed pyramid; the check after a migration. */
+  plainValueCount(): number {
+    const q = (sql: string) => (this.sql.exec(sql).one() as { c: number }).c;
+    return q("SELECT COUNT(*) AS c FROM models WHERE typeof(name) = 'text' OR typeof(description) = 'text'")
+      + q("SELECT COUNT(*) AS c FROM observations WHERE typeof(text) = 'text' OR (embedding IS NOT NULL AND LENGTH(embedding) % 4 = 0)")
+      + q("SELECT COUNT(*) AS c FROM summaries WHERE typeof(text) = 'text' OR (embedding IS NOT NULL AND LENGTH(embedding) % 4 = 0)")
+      + q("SELECT COUNT(*) AS c FROM self_portrait WHERE typeof(text) = 'text' OR typeof(why) = 'text'");
+  }
+
+  /** Seal every plain value. Idempotent: rows already sealed (blobs) are skipped. */
+  private sealInPlace(v: Vault): { rows: number } {
+    let rows = 0;
+    const plain = (x: unknown): x is string => typeof x === 'string';
+    for (const m of this.sql.exec('SELECT id, name, description FROM models').toArray() as Array<{ id: string; name: unknown; description: unknown }>) {
+      if (!plain(m.name)) continue;
+      this.sql.exec('UPDATE models SET name = ?, description = ? WHERE id = ?', v.sealName(m.name), plain(m.description) ? v.sealText(m.description, 'model.desc') : m.description as null, m.id);
+      rows++;
+    }
+    for (const [table, textField, vecField] of [['observations', 'obs.text', 'obs.vec'], ['summaries', 'sum.text', 'sum.vec']] as const) {
+      for (const r of this.sql.exec(`SELECT id, text, embedding FROM ${table} WHERE typeof(text) = 'text'`).toArray() as Array<{ id: string; text: string; embedding: ArrayBuffer | null }>) {
+        const vec = r.embedding && r.embedding.byteLength % 4 === 0 ? v.sealBytes(r.embedding, vecField) : r.embedding;
+        this.sql.exec(`UPDATE ${table} SET text = ?, embedding = ? WHERE id = ?`, v.sealText(r.text, textField), vec, r.id);
+        rows++;
+      }
+    }
+    for (const r of this.sql.exec("SELECT id, text, why FROM self_portrait WHERE typeof(text) = 'text'").toArray() as Array<{ id: number; text: string; why: string }>) {
+      this.sql.exec('UPDATE self_portrait SET text = ?, why = ? WHERE id = ?', v.sealText(r.text, 'portrait.text'), v.sealText(r.why, 'portrait.why'), r.id);
+      rows++;
+    }
+    return { rows };
+  }
+
+  /** A value to store: sealed when this pyramid is, plain otherwise. */
+  private seal(text: string, field: Field): string | ArrayBuffer {
+    const v = this.v();
+    return v ? v.sealText(text, field) : text;
+  }
+  /** A stored value back to text, sealed or plain. */
+  private open(x: unknown, field: Field): string {
+    if (x === null || x === undefined) return x as unknown as string;
+    if (typeof x === 'string') return x;
+    const v = this.v();
+    if (!v) throw new LockedError();
+    return v.openText(x as ArrayBuffer, field);
+  }
+  /** A model name as stored (the lookup key for `WHERE name = ?`). */
+  private nameKey(name: string): string | ArrayBuffer {
+    const v = this.v();
+    return v ? v.sealName(name) : name;
+  }
+  private openName(x: unknown): string {
+    if (typeof x === 'string') return x;
+    const v = this.v();
+    if (!v) throw new LockedError();
+    return v.openName(x as ArrayBuffer);
+  }
+  /** A unit vector to store. */
+  private sealVec(vec: number[], field: Field): Uint8Array | ArrayBuffer {
+    const bytes = floatsToBlob(normalizeVec(vec));
+    const v = this.v();
+    return v ? v.sealBytes(bytes, field) : bytes;
+  }
+  /** A stored vector back to floats. Plain vectors are a multiple of 4 bytes; sealed ones aren't (the seal adds 29). */
+  private openVec(blob: ArrayBuffer, field: Field): Float32Array {
+    if (blob.byteLength % 4 === 0) return blobToFloats(blob);
+    const v = this.v();
+    if (!v) throw new LockedError();
+    return blobToFloats(v.openBytes(blob, field));
+  }
+
+  private readonly obsRow = (r: Record<string, unknown>): ObservationRow => ({ ...toObservationRow(r), text: this.open(r.text, 'obs.text') });
+  private readonly sumRow = (r: Record<string, unknown>): SummaryRow => ({ ...toSummaryRow(r), text: this.open(r.text, 'sum.text') });
+  private readonly modelRow = (r: Record<string, unknown>): ModelRow => ({ ...toModelRow(r), name: this.openName(r.name), description: this.open(r.description, 'model.desc') ?? null });
 
   private getConfig(key: string): string | undefined {
     const row = this.sql.exec('SELECT value FROM config WHERE key = ?', key).toArray()[0] as { value: string } | undefined;
@@ -276,7 +438,7 @@ export class MemoryDO extends DurableObject<Env> {
     for (const m of SEED_MODELS) {
       this.sql.exec(
         'INSERT INTO models (id, name, description, is_seed, created_at) VALUES (?, ?, ?, 1, ?)',
-        crypto.randomUUID(), m.name, m.description, now,
+        crypto.randomUUID(), this.nameKey(m.name), this.seal(m.description, 'model.desc'), now,
       );
     }
   }
@@ -284,8 +446,8 @@ export class MemoryDO extends DurableObject<Env> {
   /** Create the agent's self model the first time it calls. A seed: protected like the others. */
   ensureSelfModel(agent: string): void {
     this.sql.exec(
-      'INSERT INTO models (id, name, description, is_seed, created_at) VALUES (?, ?, ?, 1, ?) ON CONFLICT(name) DO NOTHING',
-      crypto.randomUUID(), selfModelName(agent), SELF_DESCRIPTION, Date.now(),
+      'INSERT INTO models (id, name, description, is_seed, created_at, self_agent) VALUES (?, ?, ?, 1, ?, ?) ON CONFLICT(name) DO NOTHING',
+      crypto.randomUUID(), this.nameKey(selfModelName(agent)), this.seal(SELF_DESCRIPTION, 'model.desc'), Date.now(), agent,
     );
   }
 
@@ -300,8 +462,8 @@ export class MemoryDO extends DurableObject<Env> {
       where: `o.id NOT IN (
         SELECT t.observation_id FROM observation_tags t JOIN models m ON m.id = t.model_id
         GROUP BY t.observation_id
-        HAVING SUM(CASE WHEN m.name LIKE 'self:%' AND m.name != ? THEN 0 ELSE 1 END) = 0)`,
-      args: [selfModelName(agent)],
+        HAVING SUM(CASE WHEN m.self_agent IS NOT NULL AND m.self_agent != ? THEN 0 ELSE 1 END) = 0)`,
+      args: [agent],
     };
   }
 
@@ -326,27 +488,28 @@ export class MemoryDO extends DurableObject<Env> {
    */
   async reembedBatch(limit = 20): Promise<{ done: number; remaining: number; dim: number }> {
     const targetBytes = EMBEDDING_DIM * 4; // Float32
-    const rows = this.sql.exec(
-      'SELECT id, text FROM observations WHERE embedding IS NULL OR LENGTH(embedding) != ? LIMIT ?',
-      targetBytes, limit,
-    ).toArray() as Array<{ id: string; text: string }>;
+    const sealedBytes = targetBytes + SEAL_OVERHEAD;
+    const rows = (this.sql.exec(
+      'SELECT id, text FROM observations WHERE embedding IS NULL OR LENGTH(embedding) NOT IN (?, ?) LIMIT ?',
+      targetBytes, sealedBytes, limit,
+    ).toArray() as Array<{ id: string; text: unknown }>).map(r => ({ id: r.id, text: this.open(r.text, 'obs.text') }));
     if (rows.length > 0) {
       const vecs = await embed(this.env.AI, rows.map(r => r.text));
       rows.forEach((r, i) => this.setObservationEmbedding(r.id, vecs[i]!));
     }
     // Summaries are embedded too (recall returns arcs as well as receipts).
-    const srows = this.sql.exec(
-      'SELECT id, text FROM summaries WHERE embedding IS NULL OR LENGTH(embedding) != ? LIMIT ?',
-      targetBytes, Math.max(0, limit - rows.length),
-    ).toArray() as Array<{ id: string; text: string }>;
+    const srows = (this.sql.exec(
+      'SELECT id, text FROM summaries WHERE embedding IS NULL OR LENGTH(embedding) NOT IN (?, ?) LIMIT ?',
+      targetBytes, sealedBytes, Math.max(0, limit - rows.length),
+    ).toArray() as Array<{ id: string; text: unknown }>).map(r => ({ id: r.id, text: this.open(r.text, 'sum.text') }));
     if (srows.length > 0) {
       const vecs = await embed(this.env.AI, srows.map(r => r.text));
-      srows.forEach((r, i) => this.sql.exec('UPDATE summaries SET embedding = ? WHERE id = ?', floatsToBlob(normalizeVec(vecs[i]!)), r.id));
+      srows.forEach((r, i) => this.setSummaryEmbedding(r.id, vecs[i]!));
     }
     const remaining = (this.sql.exec(
-      `SELECT (SELECT COUNT(*) FROM observations WHERE embedding IS NULL OR LENGTH(embedding) != ?)
-            + (SELECT COUNT(*) FROM summaries WHERE embedding IS NULL OR LENGTH(embedding) != ?) AS c`,
-      targetBytes, targetBytes,
+      `SELECT (SELECT COUNT(*) FROM observations WHERE embedding IS NULL OR LENGTH(embedding) NOT IN (?, ?))
+            + (SELECT COUNT(*) FROM summaries WHERE embedding IS NULL OR LENGTH(embedding) NOT IN (?, ?)) AS c`,
+      targetBytes, sealedBytes, targetBytes, sealedBytes,
     ).one() as { c: number }).c;
     return { done: rows.length + srows.length, remaining, dim: EMBEDDING_DIM };
   }
@@ -356,32 +519,33 @@ export class MemoryDO extends DurableObject<Env> {
   /** Upsert by name. Returns the model id; updates description if it changed. */
   createModel(name: string, description: string): string {
     const existing = this.sql
-      .exec('SELECT id, description FROM models WHERE name = ?', name)
-      .toArray()[0] as { id: string; description: string | null } | undefined;
+      .exec('SELECT id, description FROM models WHERE name = ?', this.nameKey(name))
+      .toArray()[0] as { id: string; description: unknown } | undefined;
     if (existing) {
-      if (existing.description !== description) {
-        this.sql.exec('UPDATE models SET description = ? WHERE id = ?', description, existing.id);
+      if (this.open(existing.description, 'model.desc') !== description) {
+        this.sql.exec('UPDATE models SET description = ? WHERE id = ?', this.seal(description, 'model.desc'), existing.id);
       }
       return existing.id;
     }
     const id = crypto.randomUUID();
     this.sql.exec(
       'INSERT INTO models (id, name, description, is_seed, created_at) VALUES (?, ?, ?, 0, ?)',
-      id, name, description, Date.now(),
+      id, this.nameKey(name), this.seal(description, 'model.desc'), Date.now(),
     );
     return id;
   }
 
   updateModelDescription(name: string, description: string): boolean {
-    const cursor = this.sql.exec('UPDATE models SET description = ? WHERE name = ?', description, name);
+    const cursor = this.sql.exec('UPDATE models SET description = ? WHERE name = ?', this.seal(description, 'model.desc'), this.nameKey(name));
     return cursor.rowsWritten > 0;
   }
 
   listModels(includeArchived = false): ModelRow[] {
     const rows = this.sql
-      .exec(`SELECT id, name, description, is_seed, archived, created_at FROM models${includeArchived ? '' : ' WHERE archived = 0'} ORDER BY name`)
+      .exec(`SELECT id, name, description, is_seed, archived, created_at FROM models${includeArchived ? '' : ' WHERE archived = 0'}`)
       .toArray() as Array<Record<string, unknown>>;
-    return rows.map(toModelRow);
+    // Sorted here, not in SQL: sealed names don't sort.
+    return rows.map(this.modelRow).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   }
 
   /**
@@ -400,9 +564,9 @@ export class MemoryDO extends DurableObject<Env> {
 
   getModel(name: string): ModelRow | undefined {
     const row = this.sql
-      .exec('SELECT id, name, description, is_seed, archived, created_at FROM models WHERE name = ?', name)
+      .exec('SELECT id, name, description, is_seed, archived, created_at FROM models WHERE name = ?', this.nameKey(name))
       .toArray()[0] as Record<string, unknown> | undefined;
-    return row ? toModelRow(row) : undefined;
+    return row ? this.modelRow(row) : undefined;
   }
 
   // ---------- Observations ----------
@@ -447,9 +611,9 @@ export class MemoryDO extends DurableObject<Env> {
     if (modelNames.length === 0) return { ok: false, unknown: [] };
 
     const found = this.sql
-      .exec(`SELECT id, name FROM models WHERE name IN (${placeholders(modelNames.length)})`, ...modelNames)
-      .toArray() as Array<{ id: string; name: string }>;
-    const idByName = new Map(found.map(m => [m.name, m.id]));
+      .exec(`SELECT id, name FROM models WHERE name IN (${placeholders(modelNames.length)})`, ...modelNames.map(n => this.nameKey(n)))
+      .toArray() as Array<{ id: string; name: unknown }>;
+    const idByName = new Map(found.map(m => [this.openName(m.name), m.id]));
     const unknown = modelNames.filter(n => !idByName.has(n));
     if (unknown.length > 0) return { ok: false, unknown };
 
@@ -459,10 +623,10 @@ export class MemoryDO extends DurableObject<Env> {
 
     const id = crypto.randomUUID();
     const timestamp = Date.now();
-    const blob = embedding ? floatsToBlob(normalizeVec(embedding)) : null;
+    const blob = embedding ? this.sealVec(embedding, 'obs.vec') : null;
     this.sql.exec(
       'INSERT INTO observations (id, text, timestamp, source, embedding, tz, agent, conversation, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      id, text, timestamp, source, blob, this.getTimezone(), agent ?? null, conversation ?? null, timestamp,
+      id, this.seal(text, 'obs.text'), timestamp, source, blob, this.getTimezone(), agent ?? null, conversation ?? null, timestamp,
     );
     for (const name of modelNames) {
       this.sql.exec(
@@ -495,8 +659,8 @@ export class MemoryDO extends DurableObject<Env> {
     let oCount = 0, tCount = 0;
     for (const o of observations) {
       const id = crypto.randomUUID();
-      const blob = o.embedding ? floatsToBlob(normalizeVec(o.embedding)) : null;
-      this.sql.exec('INSERT INTO observations (id, text, timestamp, source, embedding, tz, agent, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', id, o.text, o.timestamp, o.source ?? 'direct', blob, o.tz ?? null, o.agent ?? null, Date.now());
+      const blob = o.embedding ? this.sealVec(o.embedding, 'obs.vec') : null;
+      this.sql.exec('INSERT INTO observations (id, text, timestamp, source, embedding, tz, agent, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', id, this.seal(o.text, 'obs.text'), o.timestamp, o.source ?? 'direct', blob, o.tz ?? null, o.agent ?? null, Date.now());
       oCount++;
       for (const name of o.models) {
         const mid = idByName.get(name);
@@ -507,11 +671,11 @@ export class MemoryDO extends DurableObject<Env> {
   }
 
   setObservationEmbedding(observationId: string, embedding: number[]): void {
-    this.sql.exec('UPDATE observations SET embedding = ? WHERE id = ?', floatsToBlob(normalizeVec(embedding)), observationId);
+    this.sql.exec('UPDATE observations SET embedding = ? WHERE id = ?', this.sealVec(embedding, 'obs.vec'), observationId);
   }
 
   setSummaryEmbedding(summaryId: string, embedding: number[]): void {
-    this.sql.exec('UPDATE summaries SET embedding = ? WHERE id = ?', floatsToBlob(normalizeVec(embedding)), summaryId);
+    this.sql.exec('UPDATE summaries SET embedding = ? WHERE id = ?', this.sealVec(embedding, 'sum.vec'), summaryId);
   }
 
   /** Add a model tag to an existing observation (no-op if already tagged). */
@@ -521,9 +685,9 @@ export class MemoryDO extends DurableObject<Env> {
 
   /** Observation ids that still need an embedding (for backfill / seeding). */
   idsMissingEmbedding(limit = 500): Array<{ id: string; text: string }> {
-    return this.sql
+    return (this.sql
       .exec('SELECT id, text FROM observations WHERE embedding IS NULL ORDER BY timestamp ASC LIMIT ?', limit)
-      .toArray() as Array<{ id: string; text: string }>;
+      .toArray() as Array<{ id: string; text: unknown }>).map(r => ({ id: r.id, text: this.open(r.text, 'obs.text') }));
   }
 
   /**
@@ -542,8 +706,8 @@ export class MemoryDO extends DurableObject<Env> {
   searchObservations(query: number[], limit = 20, timeWeight = 0.3, includeSummaries = true, agent?: string, summaryBoost = 0): ObservationMatch[] {
     const q = normalizeVec(query);
     const now = Date.now();
-    const score = (v: ArrayBuffer, ts: number) => {
-      const sim = dot(q, blobToFloats(v)); // both unit-length → cosine similarity
+    const score = (v: ArrayBuffer, ts: number, field: Field) => {
+      const sim = dot(q, this.openVec(v, field)); // both unit-length → cosine similarity
       return (1 - sim) * (1 - timeWeight) + computeTimePenalty(ts, now) * timeWeight;
     };
     // Another agent's self is out of reach: its notes are skipped, and so are
@@ -552,23 +716,23 @@ export class MemoryDO extends DurableObject<Env> {
     const vis = this.visibleTo(agent);
     const obs = this.sql
       .exec(`SELECT o.id, o.text, o.timestamp, o.tz, o.agent, o.embedding FROM observations o WHERE o.embedding IS NOT NULL AND ${vis.where}`, ...vis.args)
-      .toArray() as Array<{ id: string; text: string; timestamp: number; tz: string | null; agent: string | null; embedding: ArrayBuffer }>;
-    const scored: ObservationMatch[] = obs.map(r => ({ id: r.id, text: r.text, timestamp: r.timestamp, tz: r.tz, agent: r.agent, score: score(r.embedding, r.timestamp), kind: 'observation' as const }));
+      .toArray() as Array<{ id: string; text: unknown; timestamp: number; tz: string | null; agent: string | null; embedding: ArrayBuffer }>;
+    // Score first and open only the texts that make the cut: a sealed text costs a decryption.
+    const scored: Array<ObservationMatch & { raw?: unknown; field?: Field }> = obs.map(r => ({ id: r.id, text: '', raw: r.text, field: 'obs.text' as const, timestamp: r.timestamp, tz: r.tz, agent: r.agent, score: score(r.embedding, r.timestamp, 'obs.vec'), kind: 'observation' as const }));
 
     if (includeSummaries) {
       // Arcs, not just receipts: summaries are searchable too. Recency uses the
       // summary's end timestamp — the newest material it covers.
-      const own = agent ? selfModelName(agent) : null;
       const sums = this.sql
         .exec(`SELECT s.id, s.text, s.tier, s.start_timestamp, s.end_timestamp, s.obs_count, s.embedding FROM summaries s JOIN models m ON m.id = s.model_id
-               WHERE s.embedding IS NOT NULL${own ? " AND NOT (m.name LIKE 'self:%' AND m.name != ?)" : ''}`, ...(own ? [own] : []))
-        .toArray() as Array<{ id: string; text: string; tier: number; start_timestamp: number; end_timestamp: number; obs_count: number | null; embedding: ArrayBuffer }>;
+               WHERE s.embedding IS NOT NULL${agent ? ' AND NOT (m.self_agent IS NOT NULL AND m.self_agent != ?)' : ''}`, ...(agent ? [agent] : []))
+        .toArray() as Array<{ id: string; text: unknown; tier: number; start_timestamp: number; end_timestamp: number; obs_count: number | null; embedding: ArrayBuffer }>;
       for (const s of sums) {
-        scored.push({ id: s.id, text: s.text, timestamp: s.end_timestamp, score: score(s.embedding, s.end_timestamp) * (1 - summaryBoost), kind: 'summary', tier: s.tier, startTimestamp: s.start_timestamp, obsCount: s.obs_count ?? 0 });
+        scored.push({ id: s.id, text: '', raw: s.text, field: 'sum.text', timestamp: s.end_timestamp, score: score(s.embedding, s.end_timestamp, 'sum.vec') * (1 - summaryBoost), kind: 'summary', tier: s.tier, startTimestamp: s.start_timestamp, obsCount: s.obs_count ?? 0 });
       }
     }
     scored.sort((a, b) => a.score - b.score);
-    return scored.slice(0, limit);
+    return scored.slice(0, limit).map(({ raw, field, ...m }) => ({ ...m, text: this.open(raw, field!) }));
   }
 
   /** Prefix-match dedup against observations from the last 24h. */
@@ -577,8 +741,8 @@ export class MemoryDO extends DurableObject<Env> {
     const prefix = text.substring(0, DEDUP_PREFIX_CHARS).toLowerCase().trim();
     const recent = this.sql
       .exec('SELECT text FROM observations WHERE timestamp >= ? ORDER BY timestamp DESC', cutoff)
-      .toArray() as Array<{ text: string }>;
-    return recent.some(o => o.text.substring(0, DEDUP_PREFIX_CHARS).toLowerCase().trim() === prefix);
+      .toArray() as Array<{ text: unknown }>;
+    return recent.some(o => this.open(o.text, 'obs.text').substring(0, DEDUP_PREFIX_CHARS).toLowerCase().trim() === prefix);
   }
 
   /**
@@ -596,7 +760,7 @@ export class MemoryDO extends DurableObject<Env> {
        LIMIT ?`,
       modelId, afterTs, limit,
     ).toArray() as Array<Record<string, unknown>>;
-    return rows.map(toObservationRow);
+    return rows.map(this.obsRow);
   }
 
   // ---------- Pyramid: provenance queries ----------
@@ -615,7 +779,7 @@ export class MemoryDO extends DurableObject<Env> {
        ORDER BY s.start_timestamp ASC, s.tier ASC`,
       modelId,
     ).toArray() as Array<Record<string, unknown>>;
-    return cover.map(toSummaryRow);
+    return cover.map(this.sumRow);
   }
 
   /** Every summary of a model, all tiers, whether or not rolled up. For export and stats. */
@@ -624,7 +788,7 @@ export class MemoryDO extends DurableObject<Env> {
       `SELECT id, tier, text, start_timestamp, end_timestamp, source_count, obs_count, source_chars FROM summaries WHERE model_id = ? ORDER BY tier ASC, start_timestamp ASC`,
       modelId,
     ).toArray() as Array<Record<string, unknown>>;
-    return rows.map(toSummaryRow);
+    return rows.map(this.sumRow);
   }
 
   /** Sources of one summary (observation ids for tier 0, summary ids above). */
@@ -652,7 +816,7 @@ export class MemoryDO extends DurableObject<Env> {
        LIMIT ?`,
       modelId, modelId, limit,
     ).toArray() as Array<Record<string, unknown>>;
-    return rows.map(toObservationRow);
+    return rows.map(this.obsRow);
   }
 
   /** Tier-N summaries of the model not yet rolled into tier N+1. Oldest first. */
@@ -665,7 +829,7 @@ export class MemoryDO extends DurableObject<Env> {
        ORDER BY s.start_timestamp ASC`,
       modelId, tier,
     ).toArray() as Array<Record<string, unknown>>;
-    return rows.map(toSummaryRow);
+    return rows.map(this.sumRow);
   }
 
   /** The verbatim tail for the read path: the model's newest unsummarized observations, newest first. */
@@ -697,7 +861,7 @@ export class MemoryDO extends DurableObject<Env> {
          ORDER BY s.start_timestamp DESC LIMIT ?`,
         modelId, tier, ramp,
       ).toArray() as Array<Record<string, unknown>>;
-      summaries.push(...rows.map(r => ({ ...toSummaryRow(r), covered: true })));
+      summaries.push(...rows.map(r => ({ ...this.sumRow(r), covered: true })));
     }
     const tail = this.listTailForModel(modelId, tailLimit); // newest first
     const observations: ObservationRow[] = [...tail];
@@ -712,7 +876,7 @@ export class MemoryDO extends DurableObject<Env> {
          ORDER BY o.timestamp DESC, o.rowid DESC LIMIT ?`,
         modelId, modelId, need,
       ).toArray() as Array<Record<string, unknown>>;
-      observations.push(...rows.map(r => ({ ...toObservationRow(r), covered: true })));
+      observations.push(...rows.map(r => ({ ...this.obsRow(r), covered: true })));
     }
     return { summaries, observations };
   }
@@ -729,15 +893,15 @@ export class MemoryDO extends DurableObject<Env> {
   ): Promise<string> {
     if (sources.length === 0) throw new Error('insertSummary: a summary must have at least one source');
     const id = crypto.randomUUID();
-    let blob: Uint8Array | null = null;
+    let blob: Uint8Array | ArrayBuffer | null = null;
     if (!this.getConfig('synth_stub')) {
-      try { blob = floatsToBlob(normalizeVec(await this.embed(s.text))); }
+      try { blob = this.sealVec(await this.embed(s.text), 'sum.vec'); }
       catch (e) { console.error('[insertSummary] embed failed, storing without vector:', e); }
     }
     const stats = this.computeSourceStats(sources);
     this.sql.exec(
       'INSERT INTO summaries (id, model_id, tier, text, start_timestamp, end_timestamp, source_count, obs_count, source_chars, is_dirty, embedding) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)',
-      id, modelId, s.tier, s.text, s.startTimestamp, s.endTimestamp, s.sourceCount, stats.obsCount, stats.sourceChars, blob,
+      id, modelId, s.tier, this.seal(s.text, 'sum.text'), s.startTimestamp, s.endTimestamp, s.sourceCount, stats.obsCount, stats.sourceChars, blob,
     );
     for (const src of sources) {
       this.sql.exec('INSERT OR IGNORE INTO summary_sources (summary_id, source_type, source_id) VALUES (?, ?, ?)', id, src.type, src.id);
@@ -756,11 +920,10 @@ export class MemoryDO extends DurableObject<Env> {
     const sumIds = sources.filter(x => x.type === 'summary').map(x => x.id);
     let obsCount = 0, sourceChars = 0;
     if (obsIds.length > 0) {
-      const r = this.sql.exec(
-        `SELECT COUNT(*) AS c, COALESCE(SUM(LENGTH(text)), 0) AS ch FROM observations WHERE id IN (${placeholders(obsIds.length)})`,
-        ...obsIds,
-      ).one() as { c: number; ch: number };
-      obsCount += r.c; sourceChars += r.ch;
+      // Lengths of the opened texts: a sealed value's byte length isn't its length in characters.
+      const texts = this.sql.exec(`SELECT text FROM observations WHERE id IN (${placeholders(obsIds.length)})`, ...obsIds).toArray() as Array<{ text: unknown }>;
+      obsCount += texts.length;
+      for (const t of texts) sourceChars += this.open(t.text, 'obs.text').length;
     }
     if (sumIds.length > 0) {
       const r = this.sql.exec(
@@ -795,7 +958,7 @@ export class MemoryDO extends DurableObject<Env> {
     const row = this.sql
       .exec('SELECT id, name, description, is_seed, archived, created_at FROM models WHERE id = ?', id)
       .toArray()[0] as Record<string, unknown> | undefined;
-    return row ? toModelRow(row) : undefined;
+    return row ? this.modelRow(row) : undefined;
   }
 
   // ---------- Pyramid: growth ----------
@@ -945,7 +1108,7 @@ export class MemoryDO extends DurableObject<Env> {
       `SELECT o.id, o.text, o.timestamp, o.source, o.tz, o.agent FROM observations o WHERE ${vis.where} ORDER BY o.timestamp DESC, o.rowid DESC LIMIT ?`,
       ...vis.args, limit,
     ).toArray() as Array<Record<string, unknown>>;
-    return rows.map(toObservationRow);
+    return rows.map(this.obsRow);
   }
 
   /**
@@ -968,7 +1131,7 @@ export class MemoryDO extends DurableObject<Env> {
         `SELECT o.id, o.text, o.timestamp, o.source, o.tz, o.agent FROM observations o JOIN observation_tags t ON t.observation_id = o.id WHERE ${where} ORDER BY o.timestamp DESC LIMIT ?`,
         ...args, limit,
       ).toArray() as Array<Record<string, unknown>>;
-      out.push({ name, total, observations: rows.map(toObservationRow) });
+      out.push({ name, total, observations: rows.map(this.obsRow) });
     }
     return out;
   }
@@ -986,7 +1149,7 @@ export class MemoryDO extends DurableObject<Env> {
        ORDER BY o.timestamp ASC, o.rowid ASC`,
       modelId, since, conversation ?? '', ...vis.args,
     ).toArray() as Array<Record<string, unknown>>;
-    return rows.map(toObservationRow);
+    return rows.map(this.obsRow);
   }
 
   /**
@@ -1001,7 +1164,7 @@ export class MemoryDO extends DurableObject<Env> {
        ORDER BY o.timestamp ASC, o.rowid ASC`,
       modelId, since,
     ).toArray() as Array<Record<string, unknown>>;
-    return rows.map(toObservationRow);
+    return rows.map(this.obsRow);
   }
 
   /**
@@ -1067,7 +1230,7 @@ export class MemoryDO extends DurableObject<Env> {
     const m = this.getModel(oldName);
     if (!m) return { ok: false, reason: `No model named "${oldName}".` };
     if (this.getModel(newName)) return { ok: false, reason: `A model named "${newName}" already exists.` };
-    this.sql.exec('UPDATE models SET name = ? WHERE id = ?', newName, m.id);
+    this.sql.exec('UPDATE models SET name = ? WHERE id = ?', this.nameKey(newName), m.id);
     return { ok: true };
   }
 
@@ -1084,9 +1247,9 @@ export class MemoryDO extends DurableObject<Env> {
     if (!s) return { ok: false, reason: `No model named "${source}".` };
     if (!t) return { ok: false, reason: `No model named "${into}".` };
     const id = crypto.randomUUID();
-    const blob = embedding ? floatsToBlob(normalizeVec(embedding)) : null;
+    const blob = embedding ? this.sealVec(embedding, 'obs.vec') : null;
     const now = Date.now();
-    this.sql.exec('INSERT INTO observations (id, text, timestamp, source, embedding, recorded_at) VALUES (?, ?, ?, ?, ?, ?)', id, synthesis, now, 'fold', blob, now);
+    this.sql.exec('INSERT INTO observations (id, text, timestamp, source, embedding, recorded_at) VALUES (?, ?, ?, ?, ?, ?)', id, this.seal(synthesis, 'obs.text'), now, 'fold', blob, now);
     this.sql.exec('INSERT OR IGNORE INTO observation_tags (observation_id, model_id) VALUES (?, ?)', id, t.id);
     this.sql.exec('UPDATE models SET archived = 1 WHERE id = ?', s.id);
     return { ok: true };
@@ -1108,7 +1271,7 @@ export class MemoryDO extends DurableObject<Env> {
     return { activeModels: models.length, underPopulated: under, fragmented: under >= 6 || models.length > 40 };
   }
 
-  getStats(): { models: number; observations: number; summaries: number; embedded: number; summariesEmbedded: number; embeddingDim: number; observationSize: SizeStats; summarySize: SizeStats; perModel: ModelStats[] } {
+  getStats(): { models: number; observations: number; summaries: number; embedded: number; summariesEmbedded: number; embeddingDim: number; encrypted: boolean; plainValues: number; observationSize: SizeStats; summarySize: SizeStats; perModel: ModelStats[] } {
     // Blob byte length / 4 (Float32) = vector dimension. Lets a migration check
     // distinguish old 1536-dim (OpenAI) data from new 1024-dim (bge-m3).
     const dimRow = this.sql.exec('SELECT LENGTH(embedding) AS b FROM observations WHERE embedding IS NOT NULL LIMIT 1').toArray()[0] as { b: number } | undefined;
@@ -1118,7 +1281,9 @@ export class MemoryDO extends DurableObject<Env> {
       summaries: this.sql.exec('SELECT COUNT(*) AS c FROM summaries').one().c as number,
       embedded: this.sql.exec('SELECT COUNT(*) AS c FROM observations WHERE embedding IS NOT NULL').one().c as number,
       summariesEmbedded: this.sql.exec('SELECT COUNT(*) AS c FROM summaries WHERE embedding IS NOT NULL').one().c as number,
-      embeddingDim: dimRow ? dimRow.b / 4 : 0,
+      embeddingDim: dimRow ? (dimRow.b % 4 === 0 ? dimRow.b : dimRow.b - SEAL_OVERHEAD) / 4 : 0,
+      encrypted: this.isEncrypted(),
+      plainValues: this.plainValueCount(),
       observationSize: this.sizeStats('observations'),
       summarySize: this.sizeStats('summaries'),
       perModel: this.perModelStats(),
@@ -1146,28 +1311,28 @@ export class MemoryDO extends DurableObject<Env> {
     const rows = this.sql.exec(
       `SELECT m.id, m.name, m.is_seed, m.archived, m.created_at,
               (SELECT COUNT(*) FROM observation_tags t WHERE t.model_id = m.id) AS obs,
-              (SELECT COALESCE(SUM(LENGTH(o.text)), 0) FROM observation_tags t JOIN observations o ON o.id = t.observation_id WHERE t.model_id = m.id) AS obs_chars,
+              (SELECT COALESCE(SUM(${textLen('o.text')}), 0) FROM observation_tags t JOIN observations o ON o.id = t.observation_id WHERE t.model_id = m.id) AS obs_chars,
               (SELECT MIN(o.timestamp) FROM observation_tags t JOIN observations o ON o.id = t.observation_id WHERE t.model_id = m.id) AS earliest,
               (SELECT MAX(o.timestamp) FROM observation_tags t JOIN observations o ON o.id = t.observation_id WHERE t.model_id = m.id) AS latest,
               (SELECT COUNT(*) FROM summaries s WHERE s.model_id = m.id) AS sums,
-              (SELECT COALESCE(SUM(LENGTH(s.text)), 0) FROM summaries s WHERE s.model_id = m.id) AS sum_chars,
+              (SELECT COALESCE(SUM(${textLen('s.text')}), 0) FROM summaries s WHERE s.model_id = m.id) AS sum_chars,
               (SELECT COALESCE(MAX(s.tier), -1) FROM summaries s WHERE s.model_id = m.id) AS top_tier,
               (SELECT COUNT(*) FROM observation_tags t WHERE t.model_id = m.id AND NOT EXISTS (
                  SELECT 1 FROM summary_sources ss JOIN summaries s ON s.id = ss.summary_id
                  WHERE ss.source_type = 'observation' AND ss.source_id = t.observation_id AND s.model_id = m.id)) AS unsummarized,
-              (SELECT COALESCE(SUM(LENGTH(o.text)), 0) FROM observation_tags t JOIN observations o ON o.id = t.observation_id
+              (SELECT COALESCE(SUM(${textLen('o.text')}), 0) FROM observation_tags t JOIN observations o ON o.id = t.observation_id
                  WHERE t.model_id = m.id AND NOT EXISTS (
                  SELECT 1 FROM summary_sources ss JOIN summaries s ON s.id = ss.summary_id
                  WHERE ss.source_type = 'observation' AND ss.source_id = o.id AND s.model_id = m.id)) AS tail_chars,
               (SELECT COUNT(*) FROM summaries s WHERE s.model_id = m.id AND NOT EXISTS (
                  SELECT 1 FROM summary_sources up WHERE up.source_type = 'summary' AND up.source_id = s.id)) AS cover_count,
-              (SELECT COALESCE(SUM(LENGTH(s.text)), 0) FROM summaries s WHERE s.model_id = m.id AND NOT EXISTS (
+              (SELECT COALESCE(SUM(${textLen('s.text')}), 0) FROM summaries s WHERE s.model_id = m.id AND NOT EXISTS (
                  SELECT 1 FROM summary_sources up WHERE up.source_type = 'summary' AND up.source_id = s.id)) AS cover_chars
        FROM models m
-       ORDER BY obs DESC, m.name`,
+       ORDER BY obs DESC`,
     ).toArray() as Array<{ id: string; name: string; is_seed: number; archived: number; created_at: number; obs: number; obs_chars: number; earliest: number | null; latest: number | null; sums: number; sum_chars: number; top_tier: number; unsummarized: number; tail_chars: number; cover_count: number; cover_chars: number }>;
     return rows.map(r => ({
-      name: r.name,
+      name: this.openName(r.name),
       seed: r.is_seed === 1,
       archived: r.archived === 1,
       createdAt: r.created_at,
@@ -1198,7 +1363,7 @@ export class MemoryDO extends DurableObject<Env> {
 
   /** Text-length distribution for a table with a `text` column. Tokens are a chars/4 estimate. */
   private sizeStats(table: 'observations' | 'summaries'): SizeStats {
-    const lens = (this.sql.exec(`SELECT LENGTH(text) AS n FROM ${table} ORDER BY n`).toArray() as Array<{ n: number }>).map(r => r.n);
+    const lens = (this.sql.exec(`SELECT ${textLen('text')} AS n FROM ${table} ORDER BY n`).toArray() as Array<{ n: number }>).map(r => r.n);
     if (lens.length === 0) return { count: 0, minChars: 0, maxChars: 0, meanChars: 0, medianChars: 0, totalChars: 0, minTokens: 0, maxTokens: 0, meanTokens: 0, medianTokens: 0, totalTokens: 0 };
     const total = lens.reduce((a, b) => a + b, 0);
     const mid = lens.length >> 1;
@@ -1240,12 +1405,12 @@ export class MemoryDO extends DurableObject<Env> {
   listPortraitVersions(limit: number, agent: string = DEFAULT_AGENT): PortraitVersion[] {
     return (this.sql.exec('SELECT id, text, why, created_at FROM self_portrait WHERE agent = ? ORDER BY id DESC LIMIT ?', agent, limit)
       .toArray() as Array<{ id: number; text: string; why: string; created_at: number }>)
-      .map(r => ({ id: r.id, text: r.text, why: r.why, createdAt: r.created_at }));
+      .map(r => ({ id: r.id, text: this.open(r.text, 'portrait.text'), why: this.open(r.why, 'portrait.why'), createdAt: r.created_at }));
   }
 
   /** Store a new version as the current portrait. */
   saveSelfPortrait(text: string, why: string, agent: string = DEFAULT_AGENT): number {
-    const row = this.sql.exec('INSERT INTO self_portrait (text, why, created_at, agent) VALUES (?, ?, ?, ?) RETURNING id', text, why, Date.now(), agent).one() as { id: number };
+    const row = this.sql.exec('INSERT INTO self_portrait (text, why, created_at, agent) VALUES (?, ?, ?, ?) RETURNING id', this.seal(text, 'portrait.text'), this.seal(why, 'portrait.why'), Date.now(), agent).one() as { id: number };
     return row.id;
   }
 
@@ -1255,7 +1420,8 @@ export class MemoryDO extends DurableObject<Env> {
     this.sql.exec('DELETE FROM summary_sources');
     this.sql.exec('DELETE FROM summaries');
     this.sql.exec('DELETE FROM models');
-    this.sql.exec('DELETE FROM config');
+    // The vault stays: a sealed pyramid never goes back to plain.
+    this.sql.exec("DELETE FROM config WHERE key != 'vault'");
     this.sql.exec('DELETE FROM self_portrait');
     this.ensureSeedModels();
     return { cleared: true };

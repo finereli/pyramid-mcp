@@ -5,12 +5,14 @@ import type { Env } from '../src/index.js';
 import type { LoginClaims } from '../src/verify-login.js';
 
 const claims = (sub: string, aud: string): LoginClaims => ({ iss: 'https://login.finereli.com', sub, aud, exp: 0, email: '', email_verified: true, name: '', picture: '' });
-const as = (c: LoginClaims | null): Verify => async () => c;
+/** A verifier that accepts the token as these claims. The token itself is what the stand-in KeyApi (vitest.config.ts) reads. */
+type As = Verify & { token: string };
+const as = (c: LoginClaims | null): As => Object.assign(async () => c, { token: c ? `key:${c.sub}:${c.aud}` : 't' });
 
-async function rpc(verify: Verify, method: string, params: object = {}, headers: Record<string, string> = {}) {
+async function rpc(verify: As, method: string, params: object = {}, headers: Record<string, string> = {}) {
   const req = new Request('https://pyramid/api', {
     method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: 'Bearer t', ...headers },
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${verify.token}`, ...headers },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
   });
   return apiHandler(req, env as unknown as Env, verify);
@@ -43,5 +45,22 @@ describe('the API (finereli-login tokens, audience names the agent)', () => {
     expect(await stub.getSelfPortrait('coder')).toBeUndefined();
     const recent = await stub.recentObservations(5, 'coder');
     expect(recent.map(o => o.text)).toContain('Eli finished Altneuland and liked the ending.');
+  });
+
+  it("seals the reader's pyramid with their Pyramid key, which Slow Reader never holds, and refuses a token with no key", async () => {
+    const sub = 'api-' + crypto.randomUUID();
+    const reader = as(claims(sub, 'https://read.finereli.com'));
+    await rpc(reader, 'tools/call', { name: 'record_observation', arguments: { text: 'Eli read the Crypto-Jews of Portugal chapter twice.', models: ['user'] } });
+    const stub = env.MEMORY_DO.get(env.MEMORY_DO.idFromName(sub));
+    expect(await stub.isEncrypted()).toBe(true);
+    expect(await stub.plainValueCount()).toBe(0);
+    // The key KeyApi gave is the person's Pyramid key, the one their MCP sign-in gets too.
+    const bits = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${sub}|https://pyramid.finereli.com`));
+    const pyramidKey = btoa(String.fromCharCode(...new Uint8Array(bits))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    await stub.lock();
+    expect(await stub.unlock(pyramidKey)).toBe('ok');
+    // A token KeyApi won't trade for a key gets nowhere, even when the claims check out.
+    const noKey = Object.assign(async () => claims(sub, 'https://read.finereli.com'), { token: 'stolen' }) as As;
+    expect((await rpc(noKey, 'tools/list')).status).toBe(401);
   });
 });

@@ -1,10 +1,11 @@
-# Deploy & connect (Google OAuth)
+# Deploy & connect
 
-The OAuth path (oauth.ts) is written but **untested until deployed** with real
-Google credentials. Local development uses the dev-auth bypass and doesn't need
-any of this.
+Pyramid signs people in through a finereli-login service (login.finereli.com
+for the hosted copy). The login service says who someone is and hands Pyramid's
+server their key, which encrypts their memory at rest (`src/vault.ts`). Local
+development uses the dev-auth bypass and doesn't need any of this.
 
-## Local dev (no OAuth)
+## Local dev (no sign-in)
 
 `.dev.vars` (gitignored):
 ```
@@ -13,14 +14,20 @@ DEV_AUTH=true
 ```
 Then `npm run dev`, `tsx scripts/load-seed.ts --user eli`, and connect Claude
 Code with `--header "x-user-id: eli"`. Embeddings + synthesis run on Workers AI
-(`env.AI`) — no key to pass.
+(`env.AI`) — no key to pass. Add `--header "x-pyramid-key: <32 bytes, base64url>"`
+to try it encrypted.
 
 ## Production deploy
 
-1. **Google OAuth client** — Google Cloud Console → APIs & Services →
-   Credentials → Create OAuth client ID (Web application).
-   - Authorized redirect URI: `https://<your-worker-domain>/callback`
-   - Note the client ID + secret.
+1. **A login service.** Pyramid needs a finereli-login deployment on the same
+   Cloudflare account that allows Pyramid's origin (`ALLOWED_ORIGINS`), has
+   `KEY_SECRET_2` set (Pyramid asks for version 2 keys), and pairs any app that
+   reaches Pyramid through the API in `KEY_SHARES` (`https://read.finereli.com>https://pyramid.finereli.com`).
+   Deploy it first: `wrangler.jsonc` binds `LOGIN` to its `KeyApi` entrypoint,
+   and a deploy fails if that Worker or entrypoint doesn't exist. Another
+   login service: set the `LOGIN_URL` var, and `PUBLIC_ORIGIN` if Pyramid isn't
+   at https://pyramid.finereli.com (it salts the key, so it must match the
+   origin the login service sees).
 
 2. **KV namespace** for the OAuth provider's tokens/grants:
    ```bash
@@ -28,11 +35,8 @@ Code with `--header "x-user-id: eli"`. Embeddings + synthesis run on Workers AI
    ```
    Paste the returned id into `wrangler.jsonc` → `kv_namespaces[0].id`.
 
-3. **Secrets** (do NOT set DEV_AUTH in prod — its absence enables OAuth):
-   ```bash
-   wrangler secret put GOOGLE_CLIENT_ID
-   wrangler secret put GOOGLE_CLIENT_SECRET
-   ```
+3. **Secrets** (do NOT set DEV_AUTH in prod — its absence enables sign-in):
+   `ADMIN_TOKEN` only, for `/admin`. Sign-in needs no secret here.
 
 4. **Deploy:**
    ```bash
@@ -40,22 +44,25 @@ Code with `--header "x-user-id: eli"`. Embeddings + synthesis run on Workers AI
    ```
 
 5. **Connect a client** (Claude, ChatGPT) to `https://<your-worker-domain>/mcp`.
-   The client runs the OAuth flow → you sign in with Google → done. No API key
-   to paste — embeddings + synthesis run on Workers AI (`env.AI`).
+   The client runs the OAuth flow → you sign in with Google at the login
+   service → done.
 
 ## Auth flow (what oauth.ts does)
 
 ```
-MCP client → /authorize → redirect to Google
-Google → /callback → exchange code, fetch userinfo (sub, email)
-        → completeAuthorization(props:{userId:sub})  (no BYOK step)
-MCP client now calls /mcp with a bearer token; props.userId routes to the DO.
+MCP client → /authorize → park the OAuth request in KV (10 min), set a cookie,
+        → redirect to <login>/start?return=<origin>/callback?p=<id>
+login service → /callback?p=<id>&finereli_code=<code>   (cookie must match)
+        → POST <login>/exchange {code, key: true, keyVersion: 2} → sub + key
+        → MemoryDO.unlock(key): first time, seal the pyramid in place
+        → completeAuthorization(props: {userId: sub, agent, key})
+MCP client calls /mcp with a bearer token; props.userId picks the DO, props.key
+rides along in x-pyramid-key. A grant without a key gets a 401 → sign in again.
 ```
 
-## Things to verify on first deploy (untested paths)
+## Moving the hosted copy to encryption (Dec 2026)
 
-- `parseAuthRequest` / `completeAuthorization` field names match the installed
-  `@cloudflare/workers-oauth-provider` version.
-- `ctx.props` is populated in the api handler (the lib injects it from the token).
-- MCP client dynamic client registration hits `/register` (enabled).
-- The Google redirect URI exactly matches the deployed domain.
+Every existing grant lacks a key, so every client signs in once more after the
+deploy, and each pyramid is sealed at its owner's first sign-in. Check one
+with `/admin/sealed {userId}`: `{encrypted: true, plainValues: 0}`. From then
+on `/admin` can't read it; backfills run as the owner.

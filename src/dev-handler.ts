@@ -1,8 +1,9 @@
 /**
  * Dev handler — header-based auth for local development and the eval/seed
  * scripts. Active only when DEV_AUTH=true (set in .dev.vars, never in prod).
- * Routes by `x-user-id`. Embedding + synthesis run on Workers AI (env.AI), so
- * there's no key to pass. Production uses the OAuth path in oauth.ts instead.
+ * Routes by `x-user-id`. Embedding + synthesis run on Workers AI (env.AI). A
+ * request may bring an `x-pyramid-key` to exercise encryption (vault.ts);
+ * without one the pyramid stays plain. Production uses oauth.ts instead.
  */
 import type { Env } from './index.js';
 import { landingResponse } from './landing.js';
@@ -51,6 +52,23 @@ export async function adminHandler(request: Request, env: Env): Promise<Response
   }
   const url = new URL(request.url);
   const stubFor = (uid: string) => env.MEMORY_DO.get(env.MEMORY_DO.idFromName(uid));
+
+  // A sealed pyramid (vault.ts) is the person's: the operator can't read or
+  // write it from here, even while a request of theirs has it open. Only
+  // whether it is sealed, and wiping it, stay available.
+  const { userId: target } = (await request.clone().json().catch(() => ({}))) as { userId?: string };
+  if (target && url.pathname !== '/admin/reset' && url.pathname !== '/admin/sealed') {
+    if (await stubFor(target).isEncrypted()) {
+      return Response.json({ error: 'sealed', message: 'This pyramid is encrypted. Run this as its owner (with their token), not from /admin.' }, { status: 409 });
+    }
+  }
+
+  // Read-only: whether a pyramid is sealed and how many values are still plain (0 after a migration).
+  if (url.pathname === '/admin/sealed' && request.method === 'POST') {
+    if (!target) return new Response('userId (body) required', { status: 400 });
+    const stub = stubFor(target);
+    return Response.json({ encrypted: await stub.isEncrypted(), plainValues: await stub.plainValueCount() });
+  }
 
   if (url.pathname === '/admin/seed' && request.method === 'POST') {
     const { userId, models, observations } = (await request.json()) as { userId?: string; models?: any[]; observations?: any[] };
