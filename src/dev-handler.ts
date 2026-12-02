@@ -8,6 +8,7 @@
 import type { Env } from './index.js';
 import { landingResponse } from './landing.js';
 import { RECALL_RECENCY, RECALL_SUMMARIES } from './mcp.js';
+import { splitStatements } from './dump.js';
 
 export async function devHandler(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
@@ -57,7 +58,7 @@ export async function adminHandler(request: Request, env: Env): Promise<Response
   // write it from here, even while a request of theirs has it open. Only
   // whether it is sealed, and wiping it, stay available.
   const { userId: target } = (await request.clone().json().catch(() => ({}))) as { userId?: string };
-  if (target && !['/admin/reset', '/admin/sealed', '/admin/restore'].includes(url.pathname)) {
+  if (target && !['/admin/reset', '/admin/sealed', '/admin/restore', '/admin/rekey'].includes(url.pathname)) {
     if (await stubFor(target).isEncrypted()) {
       return Response.json({ error: 'sealed', message: 'This pyramid is encrypted. Run this as its owner (with their token), not from /admin.' }, { status: 409 });
     }
@@ -67,7 +68,38 @@ export async function adminHandler(request: Request, env: Env): Promise<Response
   if (url.pathname === '/admin/sealed' && request.method === 'POST') {
     if (!target) return new Response('userId (body) required', { status: 400 });
     const stub = stubFor(target);
-    return Response.json({ encrypted: await stub.isEncrypted(), plainValues: await stub.plainValueCount(), preSealBookmark: await stub.preSealBookmark() });
+    return Response.json({ encrypted: await stub.isEncrypted(), plainValues: await stub.plainValueCount(), preSealBookmark: await stub.preSealBookmark(), vault: await stub.vaultRecord() });
+  }
+
+  // Restore a backup (export_memory's SQL dump) into an empty, unsealed pyramid.
+  // For a fresh or self-hosted server; the owner's first sign-in seals it.
+  if (url.pathname === '/admin/import' && request.method === 'POST') {
+    const { sql, batchBytes = 8_000_000 } = (await request.clone().json()) as { sql?: string; batchBytes?: number };
+    if (!target || !sql) return new Response('userId + sql (body) required', { status: 400 });
+    // In batches of up to ~8 MB of statements: a dump with vectors runs to tens of MB.
+    const stub = stubFor(target);
+    const batches: string[][] = [[]];
+    let size = 0;
+    for (const s of splitStatements(sql)) {
+      if (size + s.length > batchBytes && batches[batches.length - 1]!.length) { batches.push([]); size = 0; }
+      batches[batches.length - 1]!.push(s); size += s.length;
+    }
+    let statements = 0;
+    for (const [i, b] of batches.entries()) {
+      const r = await stub.importDump(b.join(';\n') + ';', { append: i > 0 });
+      if (!r.ok) return Response.json({ ...r, batch: i, statements }, { status: 400 });
+      statements += r.statements ?? 0;
+    }
+    await stub.finishImport();
+    return Response.json({ ok: true, statements, batches: batches.length });
+  }
+
+  // The emergency path (recovery.ts): rewrap a pyramid's DEK, recovered offline
+  // with the recovery key, under a new key from the login service.
+  if (url.pathname === '/admin/rekey' && request.method === 'POST') {
+    const { dek, key } = (await request.clone().json()) as { dek?: string; key?: string };
+    if (!target || !dek || !key) return new Response('userId + dek + key (body) required', { status: 400 });
+    return Response.json(await stubFor(target).rekey(dek, key));
   }
 
   // Destructive: roll a pyramid back to a bookmark (e.g. preSealBookmark from

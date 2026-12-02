@@ -73,7 +73,13 @@ export default {
     const start = Date.now();
     let response: Response;
     try {
-      if (url.pathname.startsWith('/admin/')) {
+      const exp = /^\/export\/([0-9a-f]{64})\/([A-Za-z0-9_-]{43})$/.exec(url.pathname);
+      if (exp && request.method === 'GET') {
+        // An export link (MemoryDO.createExport): the token is the only credential.
+        let id: DurableObjectId | null = null;
+        try { id = env.MEMORY_DO.idFromString(exp[1]!); } catch { /* not one of ours */ }
+        response = id ? await env.MEMORY_DO.get(id).downloadExport(exp[2]!) : new Response('Not found', { status: 404 });
+      } else if (url.pathname.startsWith('/admin/')) {
         response = await adminHandler(request, env);
       } else if (env.DEV_AUTH === 'true') {
         response = await devHandler(request, env);

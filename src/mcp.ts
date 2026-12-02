@@ -532,6 +532,20 @@ const TOOLS: ToolDef[] = [
   },
 ];
 
+TOOLS.push({
+  name: 'export_memory',
+  description:
+    "Make a full backup of this memory: a link, good for 15 minutes and one download, to a plain SQL dump of everything it holds (every note, model, summary and self-portrait, with their embeddings unless vectors is false). Download it with `curl -o pyramid-backup.sql '<link>'` and keep it somewhere private: it's plain text. It opens with sqlite3 and restores into an empty Pyramid server. Use when the person asks for a backup or export of their memory.",
+  inputSchema: {
+    type: 'object',
+    properties: { vectors: { type: 'boolean', description: 'Include embeddings (about 4 KB per note; a restore then needs no re-embedding). Default true.' } },
+  },
+  handler: async (memory, args) => {
+    const { url, expires } = memory.createExport(args.vectors !== false);
+    return `Backup link (one download, expires ${new Date(expires).toISOString()}):\n${url}\n\nSave it with: curl -o pyramid-backup.sql '${url}'\nIt's plain text: keep the file somewhere private.`;
+  },
+});
+
 const TOOLS_BY_NAME = new Map(TOOLS.map(t => [t.name, t]));
 
 // ---------- JSON-RPC plumbing ----------

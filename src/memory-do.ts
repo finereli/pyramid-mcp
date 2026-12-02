@@ -22,7 +22,15 @@ import { synthesize, looksLikeReasoning } from './synth.js';
 import { embed, embedOne, EMBEDDING_DIM } from './embeddings.js';
 import { batchTier0, batchRollup, buildTier0Job, buildRollupJob, stubSynthesize, type SynthJob } from './pyramid.js';
 import { AGENT_HEADER, CONVERSATION_HEADER, DEFAULT_AGENT, isSelfModel, isValidAgent, selfModelName } from './agents.js';
-import { createVault, openVault, personKey, SEAL_OVERHEAD, type Field, type Vault, type VaultRecord } from './vault.js';
+import { createVault, openVault, personKey, vaultFromDek, SEAL_OVERHEAD, type Field, type Vault, type VaultRecord } from './vault.js';
+import { recoveryKeyId } from './recovery.js';
+import { DUMP_TABLES, importable, insertStatement, splitStatements } from './dump.js';
+import { sealForToken, openForToken } from './vault.js';
+import { createHash, randomBytes } from 'node:crypto';
+
+/** How long an export link works. It works once. */
+const EXPORT_TTL_MS = 15 * 60 * 1000;
+const tokenHash = (t: string) => createHash('sha256').update(t).digest('hex');
 
 /** The person's finereli-login key for this app, set by the Worker on every request (and stripped from clients'). */
 export const KEY_HEADER = 'x-pyramid-key';
@@ -41,6 +49,10 @@ const textLen = (col: string) => `(LENGTH(${col}) - CASE WHEN typeof(${col}) = '
 export interface Env {
   MEMORY_DO: DurableObjectNamespace<MemoryDO>;
   AI: Ai;
+  /** The offline recovery key's public half (recovery.ts). Every vault's DEK is also wrapped to it. */
+  RECOVERY_PUBLIC_KEY?: string;
+  /** This app's public origin, for links (export). Defaults to the origin requests arrive on. */
+  PUBLIC_ORIGIN?: string;
 }
 
 /** The self model's description; each agent gets its own self model (see agents.ts). */
@@ -177,6 +189,9 @@ export class MemoryDO extends DurableObject<Env> {
     if (!key && this.isEncrypted() && !this.activeVault()) {
       return Response.json({ error: 'locked', message: new LockedError().message }, { status: 401 });
     }
+    // Where links should point. The API path arrives on the service binding's made-up host.
+    const at = new URL(request.url).origin;
+    if (at !== 'https://pyramid') this.origin = at;
     const named = request.headers.get(AGENT_HEADER)?.trim().toLowerCase();
     const agent = named && isValidAgent(named) ? named : DEFAULT_AGENT;
     this.ensureSelfModel(agent);
@@ -278,6 +293,8 @@ export class MemoryDO extends DurableObject<Env> {
 
   // ---------- Encryption ----------
 
+  private origin = 'https://pyramid.finereli.com';
+
   private vault: Vault | null = null;
   private vaultKey = '';
   private vaultUntil = 0;
@@ -312,15 +329,19 @@ export class MemoryDO extends DurableObject<Env> {
     if (!key) return 'wrong-key';
     const raw = this.getConfig('vault');
     if (raw) {
-      const vault = openVault(key, JSON.parse(raw) as VaultRecord);
+      const record = JSON.parse(raw) as VaultRecord;
+      const vault = openVault(key, record);
       if (!vault) return 'wrong-key';
       this.vault = vault;
+      // Vaults from before the recovery key (or before a new one) get wrapped to it now.
+      await this.ensureRecoveryWrap(vault, record);
     } else {
       // A restore point first: Durable Object SQLite keeps 30 days of point-in-time
       // history, and this bookmark is the moment before sealing (/admin/restore).
       try { this.setConfig('pre_seal_bookmark', await this.ctx.storage.getCurrentBookmark()); }
       catch (e) { console.log('[unlock] no bookmark (local dev?):', String(e)); }
       const { record, vault } = createVault(key);
+      if (this.env.RECOVERY_PUBLIC_KEY) record.recovery = await vault.wrapForRecovery(this.env.RECOVERY_PUBLIC_KEY);
       const started = Date.now();
       this.ctx.storage.transactionSync(() => {
         const { rows } = this.sealInPlace(vault);
@@ -332,6 +353,161 @@ export class MemoryDO extends DurableObject<Env> {
     this.vaultKey = keyB64;
     this.vaultUntil = Date.now() + VAULT_TTL_MS;
     return 'ok';
+  }
+
+  /** Add (or update) the record's recovery wrap and check value when they're missing or stale. */
+  private async ensureRecoveryWrap(vault: Vault, record: VaultRecord): Promise<void> {
+    let changed = false;
+    if (!record.check) { record.check = vault.check(); changed = true; }
+    const pub = this.env.RECOVERY_PUBLIC_KEY;
+    if (pub && record.recovery?.id !== (await recoveryKeyId(pub))) { record.recovery = await vault.wrapForRecovery(pub); changed = true; }
+    if (changed) this.setConfig('vault', JSON.stringify(record));
+  }
+
+  /** The vault record: the DEK wrapped (useless without a key), its check value and recovery wrap. For scripts/check-keys.ts. */
+  vaultRecord(): VaultRecord | null {
+    const raw = this.getConfig('vault');
+    return raw ? (JSON.parse(raw) as VaultRecord) : null;
+  }
+
+  /**
+   * The emergency path: rewrap this pyramid's DEK (recovered offline with the
+   * recovery key, scripts/check-keys.ts) under a new person's key, e.g. after
+   * the login service's master secret is lost and replaced. Refuses a DEK
+   * that isn't this pyramid's.
+   */
+  rekey(dekB64: string, newKeyB64: string): { ok: boolean; reason?: string } {
+    const record = this.vaultRecord();
+    if (!record) return { ok: false, reason: 'not sealed' };
+    const vault = vaultFromDek(Buffer.from(dekB64, 'base64url'), record);
+    if (!vault) return { ok: false, reason: "that DEK isn't this pyramid's" };
+    const key = personKey(newKeyB64);
+    if (!key) return { ok: false, reason: 'new key must be 32 bytes, base64url' };
+    record.wrapped = vault.wrapFor(key);
+    this.setConfig('vault', JSON.stringify(record));
+    this.lock();
+    return { ok: true };
+  }
+
+  // ---------- Backup: export and import (dump.ts) ----------
+
+  /**
+   * A one-use link, good for EXPORT_TTL_MS, that downloads this whole pyramid
+   * as a plain SQL dump. Nothing plain is stored meanwhile: the link's token
+   * carries the person's key (sealed under the token), and the dump is made
+   * as it downloads.
+   */
+  createExport(vectors = true): { url: string; expires: number } {
+    if (this.isEncrypted() && !this.activeVault()) throw new LockedError();
+    const now = Date.now();
+    for (const r of this.sql.exec("SELECT key, value FROM config WHERE key LIKE 'export:%'").toArray() as Array<{ key: string; value: string }>) {
+      if ((JSON.parse(r.value) as { expires: number }).expires < now) this.sql.exec('DELETE FROM config WHERE key = ?', r.key);
+    }
+    const token = randomBytes(32).toString('base64url');
+    const expires = now + EXPORT_TTL_MS;
+    this.setConfig(`export:${tokenHash(token)}`, JSON.stringify({ expires, vectors, key: this.vaultKey ? sealForToken(token, this.vaultKey) : null }));
+    return { url: `${this.env.PUBLIC_ORIGIN || this.origin}/export/${this.ctx.id.toString()}/${token}`, expires };
+  }
+
+  /** The download behind an export link: once, before it expires. */
+  async downloadExport(token: string): Promise<Response> {
+    const k = `export:${tokenHash(token)}`;
+    const raw = this.getConfig(k);
+    if (!raw) return new Response('This export link is used up or never existed. Ask your agent for a new one.', { status: 404 });
+    this.sql.exec('DELETE FROM config WHERE key = ?', k);
+    const rec = JSON.parse(raw) as { expires: number; vectors: boolean; key: string | null };
+    if (rec.expires < Date.now()) return new Response('This export link has expired. Ask your agent for a new one.', { status: 410 });
+    if (rec.key) {
+      const key = openForToken(token, rec.key);
+      if (!key || (await this.unlock(key)) !== 'ok') return new Response('This export link no longer opens this memory.', { status: 403 });
+    } else if (this.isEncrypted()) return new Response('This export link no longer opens this memory.', { status: 403 });
+
+    const lines = this.dumpLines(rec.vectors);
+    const enc = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      pull: (c) => {
+        let chunk = '';
+        for (let i = 0; i < 200; i++) {
+          const n = lines.next();
+          if (n.done) { if (chunk) c.enqueue(enc.encode(chunk)); c.close(); return; }
+          chunk += n.value + '\n';
+        }
+        c.enqueue(enc.encode(chunk));
+      },
+    });
+    const day = new Date().toISOString().slice(0, 10);
+    return new Response(body, { headers: {
+      'content-type': 'application/sql; charset=utf-8',
+      'content-disposition': `attachment; filename="pyramid-${day}.sql"`,
+      'cache-control': 'no-store',
+    } });
+  }
+
+  /** The dump, a statement per line (values may hold newlines), opened as it goes, a page at a time. */
+  private *dumpLines(vectors: boolean): Generator<string> {
+    yield `-- Pyramid memory export, ${new Date().toISOString()}.`;
+    yield '-- Plain text: everything this memory holds. Keep it somewhere private.';
+    yield '-- Open it: sqlite3 pyramid.db < this-file.sql   Restore it: an empty Pyramid server\'s /admin/import.';
+    yield 'BEGIN TRANSACTION;';
+    for (const t of DUMP_TABLES) {
+      const ddl = this.sql.exec("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", t).toArray()[0] as { sql: string } | undefined;
+      if (ddl) yield ddl.sql.replace(/^CREATE TABLE /, 'CREATE TABLE IF NOT EXISTS ') + ';';
+    }
+    const vec = (blob: unknown, field: Field) => (vectors && blob ? new Uint8Array(this.openVec(blob as ArrayBuffer, field).buffer) : null);
+    const open: Record<string, (r: Record<string, unknown>) => Record<string, unknown>> = {
+      models: r => ({ ...r, name: this.openName(r.name), description: this.open(r.description, 'model.desc') }),
+      observations: r => ({ ...r, text: this.open(r.text, 'obs.text'), embedding: vec(r.embedding, 'obs.vec') }),
+      summaries: r => ({ ...r, text: this.open(r.text, 'sum.text'), embedding: vec(r.embedding, 'sum.vec') }),
+      self_portrait: r => ({ ...r, text: this.open(r.text, 'portrait.text'), why: this.open(r.why, 'portrait.why') }),
+    };
+    for (const t of DUMP_TABLES) {
+      let after = -1;
+      for (;;) {
+        const where = t === 'config' ? " AND key = 'timezone'" : '';
+        const page = this.sql.exec(`SELECT rowid AS _r, * FROM ${t} WHERE rowid > ?${where} ORDER BY rowid LIMIT 300`, after).toArray() as Array<Record<string, unknown>>;
+        if (page.length === 0) break;
+        for (const row of page) {
+          const { _r, ...rest } = row;
+          yield insertStatement(t, open[t] ? open[t]!(rest) : rest);
+        }
+        after = page[page.length - 1]!._r as number;
+      }
+    }
+    yield 'COMMIT;';
+  }
+
+  /**
+   * Load an export (downloadExport's dump) into this pyramid, which must hold
+   * no notes yet (its seed models are replaced by the dump's). Only inserts
+   * into memory tables run. A sealed pyramid needs its key, and the imported
+   * rows are sealed straight away.
+   */
+  importDump(sql: string, opts: { append?: boolean } = {}): { ok: boolean; statements?: number; reason?: string } {
+    // A big dump comes in several calls (an RPC carries at most a few tens of MB):
+    // the first checks the pyramid is empty and clears its seeds, the rest append.
+    if (opts.append) {
+      if (!this.getConfig('importing')) return { ok: false, reason: 'no import in progress' };
+    } else if ((this.sql.exec('SELECT COUNT(*) AS c FROM observations').one() as { c: number }).c > 0) {
+      return { ok: false, reason: 'this pyramid already holds notes; import only into an empty one' };
+    }
+    const vault = this.v(); // LockedError for a sealed pyramid without its key
+    const statements = splitStatements(sql).filter(importable);
+    if (!opts.append && !statements.some(s => s.startsWith('INSERT INTO models'))) return { ok: false, reason: "that doesn't look like a Pyramid export" };
+    this.ctx.storage.transactionSync(() => {
+      if (!opts.append) {
+        for (const t of ['observation_tags', 'summary_sources', 'summaries', 'self_portrait', 'models']) this.sql.exec(`DELETE FROM ${t}`);
+        this.setConfig('importing', String(Date.now()));
+      }
+      for (const s of statements) this.sql.exec(s);
+      this.sql.exec("UPDATE models SET self_agent = substr(name, 6) WHERE self_agent IS NULL AND typeof(name) = 'text' AND name LIKE 'self:%'");
+      if (vault) this.sealInPlace(vault);
+    });
+    return { ok: true, statements: statements.length };
+  }
+
+  /** The end of a (possibly multi-call) import. */
+  finishImport(): void {
+    this.sql.exec("DELETE FROM config WHERE key = 'importing'");
   }
 
   /** The restore point taken just before this pyramid was sealed, if any. */

@@ -2,6 +2,10 @@ import { SELF, env } from 'cloudflare:test';
 import { describe, it, expect } from 'vitest';
 import { adminHandler } from '../src/dev-handler.js';
 import type { Env } from '../src/index.js';
+import { appKeyFrom, dekOpensCheck, recoveryUnwrap, toB64u } from '../src/recovery.js';
+
+/** The private half of the throwaway test RECOVERY_PUBLIC_KEY in vitest.config.ts. */
+const TEST_RECOVERY_KEY = '02YN-HKYV-TVYV-Y511-RNMG-WKD4-C10P-SN32-Q474-T6GE-JR70-TY91-C120-HNB9';
 
 /** A key like finereli-login's: 32 random bytes, base64url. */
 const newKey = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -120,5 +124,37 @@ describe('encryption at rest', () => {
     expect((await admin('/admin/model', { userId: name, model: 'yael' })).status).toBe(409);
     expect((await admin('/admin/seed', { userId: name, models: [], observations: [] })).status).toBe(409);
     expect(await (await admin('/admin/sealed', { userId: name })).json()).toMatchObject({ encrypted: true, plainValues: 0 });
+  });
+
+  it('wraps every vault to the recovery key too, so losing the login secret loses nothing', async () => {
+    const { u } = fresh();
+    await u.createModel('yael', 'The marriage');
+    const oldKey = newKey();
+    await u.unlock(oldKey);
+    const record = (await u.vaultRecord())!;
+    expect(record.recovery?.id).toBeTruthy();
+    // Offline: the hand-copied recovery key opens the DEK, and the DEK proves itself against the check value.
+    const dek = await recoveryUnwrap(record.recovery!, TEST_RECOVERY_KEY.toLowerCase());
+    expect(dek).not.toBeNull();
+    expect(await dekOpensCheck(dek!, record.check!)).toBe(true);
+    expect(await recoveryUnwrap(record.recovery!, TEST_RECOVERY_KEY.replace('02YN', '02YM'))).toBeNull();
+
+    // The day the master secret is lost: rewrap the DEK under a key from the new secret.
+    const replacement = newKey();
+    expect(await u.rekey(toB64u(new Uint8Array(32)), replacement)).toMatchObject({ ok: false });
+    expect(await u.rekey(toB64u(dek!), replacement)).toEqual({ ok: true });
+    expect(await u.unlock(oldKey)).toBe('wrong-key');
+    expect(await u.unlock(replacement)).toBe('ok');
+    expect((await u.getModel('yael'))?.description).toBe('The marriage');
+  });
+
+  it("derives the person's key exactly as finereli-login does, so check-keys can test KEY_SECRET_2 offline", async () => {
+    // A known answer from finereli-login's appKey (its test suite uses the same HKDF inputs).
+    const secret = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
+    const a = await appKeyFrom(secret, 'https://pyramid.finereli.com', 'g-1', 2);
+    const b = await appKeyFrom(secret, 'https://read.finereli.com', 'g-1', 2);
+    expect(a).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(a).not.toBe(b);
+    expect(a).toBe('J9LZthR3MO9q7nTbK4PKAX6v3jcCj1Sqw0b-koiD44M'); // finereli-login appKey(secret, pyramid origin, 'g-1', 2)
   });
 });

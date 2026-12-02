@@ -14,12 +14,16 @@
  *     deterministically (the nonce is a MAC of the name), so a name can still
  *     be looked up by equality; that reveals only which rows share a name.
  *
+ * A second copy of the DEK is wrapped to an offline recovery key (recovery.ts),
+ * so losing the login service's master secret doesn't lose every pyramid.
+ *
  * What this does not protect against: whoever runs the login service can
  * derive keys, an operator who deploys modified code can read what passes
  * through, and the server handles plaintext while it works (synthesis sends
  * it to Workers AI). It is encryption at rest, not end-to-end.
  */
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto';
+import { recoveryWrap, type RecoveryWrap } from './recovery.js';
 
 const FORMAT = 1;
 const NONCE = 12;
@@ -52,6 +56,10 @@ export interface VaultRecord {
   v: 1;
   wrapped: string; // base64, the DEK sealed under the person's key
   created: number;
+  /** base64, "pyramid" sealed under the DEK's data subkey: proves a DEK is this pyramid's (scripts/check-keys.ts, rekey). */
+  check?: string;
+  /** The DEK wrapped to the offline recovery key, when RECOVERY_PUBLIC_KEY is set. */
+  recovery?: RecoveryWrap;
 }
 
 /** The person's key from finereli-login (32 bytes, base64url) as raw bytes, or null if it isn't one. */
@@ -62,13 +70,28 @@ export function personKey(b64url: string | null | undefined): Buffer | null {
 }
 
 export function createVault(key: Buffer): { record: VaultRecord; vault: Vault } {
-  const dek = randomBytes(32);
-  return { record: { v: 1, wrapped: sealBytes(key, dek, 'pyramid-dek').toString('base64'), created: Date.now() }, vault: new Vault(dek) };
+  const vault = new Vault(randomBytes(32));
+  return { record: { v: 1, wrapped: vault.wrapFor(key), created: Date.now(), check: vault.check() }, vault };
 }
 
 /** The vault if `key` is the one this pyramid was made with, otherwise null. */
 export function openVault(key: Buffer, record: VaultRecord): Vault | null {
   try { return new Vault(openBytes(key, Buffer.from(record.wrapped, 'base64'), 'pyramid-dek')); } catch { return null; }
+}
+
+/** A vault from a DEK recovered offline, if it is this pyramid's (it opens the record's check). */
+export function vaultFromDek(dek: Buffer, record: VaultRecord): Vault | null {
+  if (dek.length !== 32 || !record.check) return null;
+  const v = new Vault(dek);
+  try { return openBytes(v.dataKey(), Buffer.from(record.check, 'base64'), 'check').toString() === 'pyramid' ? v : null; } catch { return null; }
+}
+
+/** Seal a small value so only the holder of `token` can open it (export links carry the person's key this way). */
+export function sealForToken(token: string, plain: string): string {
+  return sealBytes(hmac(Buffer.from(token), 'pyramid-token'), Buffer.from(plain, 'utf8'), 'token').toString('base64');
+}
+export function openForToken(token: string, sealed: string): string | null {
+  try { return openBytes(hmac(Buffer.from(token), 'pyramid-token'), Buffer.from(sealed, 'base64'), 'token').toString('utf8'); } catch { return null; }
 }
 
 /** Column labels, bound into each seal so a value can't be moved to another column. */
@@ -79,11 +102,27 @@ export class Vault {
   private readonly names: Buffer;
   private readonly nameNonces: Buffer;
 
-  constructor(dek: Buffer) {
+  constructor(private readonly dek: Buffer) {
     // Independent subkeys, so the deterministic name scheme never shares a key with the random-nonce one.
     this.data = hmac(dek, 'pyramid:data');
     this.names = hmac(dek, 'pyramid:names');
     this.nameNonces = hmac(dek, 'pyramid:name-nonces');
+  }
+
+  /** The DEK wrapped under a person's key, for the record. */
+  wrapFor(key: Buffer): string {
+    return sealBytes(key, this.dek, 'pyramid-dek').toString('base64');
+  }
+  /** The DEK wrapped to the offline recovery public key. */
+  wrapForRecovery(publicKey: string): Promise<RecoveryWrap> {
+    return recoveryWrap(new Uint8Array(this.dek), publicKey);
+  }
+  /** The record's check value. */
+  check(): string {
+    return sealBytes(this.data, Buffer.from('pyramid'), 'check').toString('base64');
+  }
+  dataKey(): Buffer {
+    return this.data;
   }
 
   sealText(text: string, field: Field): ArrayBuffer {
