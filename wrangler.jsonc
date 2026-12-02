@@ -33,6 +33,12 @@
     { "binding": "OAUTH_KV", "id": "e03653aa5a5a405b962874c375879174" }
   ],
 
+  // The public half of the offline recovery key (src/recovery.ts, SETUP.md).
+  // It can lock a vault but never open one; safe to publish.
+  "vars": {
+    "RECOVERY_PUBLIC_KEY": "zF-kEFAi1pSHysBXcanYDdeFzik9buzC1RU_PqvgxX4"
+  },
+
   // finereli-login's KeyApi: trades a Slow Reader token for the reader's Pyramid
   // key (api.ts). Sign-in itself goes through login.finereli.com (oauth.ts).
   "services": [
