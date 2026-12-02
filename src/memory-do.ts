@@ -22,10 +22,14 @@ import { synthesize, looksLikeReasoning } from './synth.js';
 import { embed, embedOne, EMBEDDING_DIM } from './embeddings.js';
 import { batchTier0, batchRollup, buildTier0Job, buildRollupJob, stubSynthesize, type SynthJob } from './pyramid.js';
 import { AGENT_HEADER, CONVERSATION_HEADER, DEFAULT_AGENT, isSelfModel, isValidAgent, selfModelName } from './agents.js';
-import { createVault, openVault, personKey, vaultFromDek, SEAL_OVERHEAD, type Field, type Vault, type VaultRecord } from './vault.js';
-import { recoveryKeyId } from './recovery.js';
+import { createVault, openVault, personKey, vaultFromDek, SEAL_OVERHEAD, type Vault, type VaultRecord } from './vault';
+
+/** The column labels sealed values are bound to (vault.ts). Never rename one once data is sealed under it. */
+type Field = 'obs.text' | 'sum.text' | 'model.desc' | 'portrait.text' | 'portrait.why' | 'obs.vec' | 'sum.vec';
+const NAME = 'model.name';
+import { recoveryKeyId } from './recovery';
 import { DUMP_TABLES, importable, insertStatement, splitStatements } from './dump.js';
-import { sealForToken, openForToken } from './vault.js';
+import { sealForToken, openForToken } from './vault';
 import { createHash, randomBytes } from 'node:crypto';
 
 /** How long an export link works. It works once. */
@@ -545,7 +549,7 @@ export class MemoryDO extends DurableObject<Env> {
     const plain = (x: unknown): x is string => typeof x === 'string';
     for (const m of this.sql.exec('SELECT id, name, description FROM models').toArray() as Array<{ id: string; name: unknown; description: unknown }>) {
       if (!plain(m.name)) continue;
-      this.sql.exec('UPDATE models SET name = ?, description = ? WHERE id = ?', v.sealName(m.name), plain(m.description) ? v.sealText(m.description, 'model.desc') : m.description as null, m.id);
+      this.sql.exec('UPDATE models SET name = ?, description = ? WHERE id = ?', v.sealLookup(m.name, NAME), plain(m.description) ? v.sealText(m.description, 'model.desc') : m.description as null, m.id);
       rows++;
     }
     // In pages by rowid: a big pyramid's vectors (4 KB each) don't all fit in a
@@ -587,13 +591,13 @@ export class MemoryDO extends DurableObject<Env> {
   /** A model name as stored (the lookup key for `WHERE name = ?`). */
   private nameKey(name: string): string | ArrayBuffer {
     const v = this.v();
-    return v ? v.sealName(name) : name;
+    return v ? v.sealLookup(name, NAME) : name;
   }
   private openName(x: unknown): string {
     if (typeof x === 'string') return x;
     const v = this.v();
     if (!v) throw new LockedError();
-    return v.openName(x as ArrayBuffer);
+    return v.openLookup(x as ArrayBuffer, NAME);
   }
   /** A unit vector to store. */
   private sealVec(vec: number[], field: Field): Uint8Array | ArrayBuffer {

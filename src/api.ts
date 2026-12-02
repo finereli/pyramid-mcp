@@ -21,6 +21,7 @@
 import type { Env } from './index.js';
 import { AGENT_HEADER } from './agents.js';
 import { KEY_HEADER } from './memory-do.js';
+import { keyFromLogin } from './login-key';
 import { verifyLogin, type LoginClaims } from './verify-login.js';
 
 /** Apps whose finereli-login tokens Pyramid accepts, and the agent each one is. */
@@ -30,10 +31,7 @@ export const AGENTS: Readonly<Record<string, string>> = {
 
 export type Verify = (request: Request) => Promise<LoginClaims | null>;
 
-/** What finereli-login's KeyApi answers (see finereli-login src/keys.ts). */
-export type KeyReply =
-  | { ok: true; sub: string; app: string; key: string; keyVersion: number }
-  | { ok: false; error: string };
+export type { LoginKeyApi } from './login-key';
 
 // LOGIN_ISSUER: a stand-in login service, for local tests only (unset in production).
 const verifyAgentToken = (env: Env): Verify => (request) => verifyLogin(request, { audience: Object.keys(AGENTS), issuer: env.LOGIN_ISSUER || undefined });
@@ -48,9 +46,9 @@ export async function apiHandler(request: Request, env: Env, verify: Verify = ve
   forwarded.headers.delete(KEY_HEADER);
   if (env.LOGIN) {
     const token = (request.headers.get('authorization') ?? '').replace(/^Bearer /i, '');
-    const r = await env.LOGIN.key(token, env.PUBLIC_ORIGIN || 'https://pyramid.finereli.com');
-    if (!r.ok || r.sub !== user.sub) {
-      console.error('api:key', { error: r.ok ? 'sub_mismatch' : r.error });
+    const r = await keyFromLogin(env.LOGIN, token, { app: env.PUBLIC_ORIGIN || 'https://pyramid.finereli.com', sub: user.sub });
+    if (!r) {
+      console.error('api:key', { error: 'refused' });
       return Response.json({ error: 'no_key' }, { status: 401 });
     }
     forwarded.headers.set(KEY_HEADER, r.key);

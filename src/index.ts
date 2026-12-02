@@ -15,7 +15,7 @@ import type { OAuthHelpers } from '@cloudflare/workers-oauth-provider';
 import { MemoryDO } from './memory-do.js';
 import { devHandler, adminHandler } from './dev-handler.js';
 import { loginAuthHandler, mcpApiHandler } from './oauth.js';
-import type { KeyReply } from './api.js';
+import type { LoginKeyApi } from './login-key';
 import { apiHandler } from './api.js';
 
 export { MemoryDO };
@@ -37,7 +37,7 @@ export interface Env {
   OAUTH_PROVIDER: OAuthHelpers;
   AI: Ai;
   /** finereli-login's KeyApi, through a service binding: the person's key for the API path (api.ts). */
-  LOGIN?: { key(token: string, app?: string, version?: number): Promise<KeyReply> };
+  LOGIN?: LoginKeyApi;
   /** The login service's address. Defaults to https://login.finereli.com. */
   LOGIN_URL?: string;
   /** This app's origin as the login service knows it (the key's salt). Defaults to https://pyramid.finereli.com. */

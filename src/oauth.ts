@@ -22,6 +22,7 @@ import type { Env } from './index.js';
 import { landingResponse } from './landing.js';
 import { AGENT_HEADER, DEFAULT_AGENT, agentForClient, isValidAgent } from './agents.js';
 import { KEY_HEADER } from './memory-do.js';
+import { redeemWithKey } from './login-key';
 
 const loginService = (env: Env) => (env.LOGIN_URL || 'https://login.finereli.com').replace(/\/+$/, '');
 const LOGIN_COOKIE = 'pyramid_login';
@@ -34,18 +35,6 @@ function plain(title: string, body: string, status: number): Response {
 function cookie(request: Request, name: string): string | null {
   const m = new RegExp(`(?:^|;\\s*)${name}=([^;]+)`).exec(request.headers.get('cookie') ?? '');
   return m ? m[1]! : null;
-}
-
-/** Trade the login service's one-time code for who this is and their key for this app. */
-async function redeem(env: Env, code: string): Promise<{ sub: string; email?: string; key: string } | null> {
-  const res = await fetch(`${loginService(env)}/exchange`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ code, key: true, keyVersion: 2 }),
-  });
-  if (!res.ok) { console.error('oauth:exchange', { status: res.status, body: (await res.text()).slice(0, 200) }); return null; }
-  const body = (await res.json()) as { key?: string; user?: { sub?: string; email?: string } };
-  return body.key && body.user?.sub ? { sub: body.user.sub, email: body.user.email, key: body.key } : null;
 }
 
 // ---------- defaultHandler: sign-in through finereli-login ----------
@@ -81,7 +70,8 @@ export const loginAuthHandler = {
       await env.OAUTH_KV.delete(`login:${p}`);
       const code = url.searchParams.get('finereli_code');
       if (!code) return plain('Sign-in cancelled', 'Start again from the app that asked.', 400);
-      const person = await redeem(env, code);
+      const person = await redeemWithKey(code, loginService(env));
+      if (!person) console.error('oauth:exchange refused');
       if (!person) return plain('Sign-in failed', 'The login service did not accept that sign-in. Start again from the app that asked.', 400);
 
       // Open the pyramid now: a first sign-in seals it here, and a key that

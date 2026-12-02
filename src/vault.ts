@@ -1,150 +1,157 @@
+// pwa-kit: vault/functions/vault.ts v1
 /**
- * Everything that touches keys. MemoryDO asks a Vault to seal and open values
- * and never sees a key itself. The same model as whatsapp-mcp's vault.ts:
+ * Encryption at rest for one person's data. The app asks a Vault to seal and
+ * open values and never handles a key itself.
  *
- *   - Each pyramid has a random data key (DEK). It never touches storage in
- *     the clear: only a copy wrapped under the person's key is stored.
- *   - The person's key comes from finereli-login: HKDF of the login service's
- *     master secret, this app's origin and their Google id. Pyramid holds it
- *     only while a request of theirs is running: inside the OAuth grant (which
- *     workers-oauth-provider keeps sealed under the token) or fetched through
- *     the KeyApi binding for Slow Reader.
- *   - With the DEK, every memory text, model name and description, portrait
- *     and embedding is sealed with AES-256-GCM. Model names are sealed
- *     deterministically (the nonce is a MAC of the name), so a name can still
- *     be looked up by equality; that reveals only which rows share a name.
+ *   - Each person (or each store: a Durable Object, a set of rows) has a random
+ *     data key (DEK). It never touches storage in the clear: only a copy wrapped
+ *     under the person's key is stored, in a VaultRecord.
+ *   - The person's key comes from finereli-login (login-key.ts): HKDF of the
+ *     login service's master secret, the app's origin and their Google id. The
+ *     app holds it only while a request of theirs runs, so a leaked database or
+ *     a look inside Cloudflare shows nothing readable.
+ *   - A second copy of the DEK is wrapped to the offline recovery key
+ *     (recovery.ts), so losing the master secret loses nothing.
+ *   - Values are sealed with AES-256-GCM, each under a label naming its column,
+ *     so a sealed value can't be moved to another column. `sealLookup` is
+ *     deterministic (the nonce is a MAC of the value) so `WHERE col = ?` and
+ *     UNIQUE still work; that reveals only which rows hold the same value.
  *
- * A second copy of the DEK is wrapped to an offline recovery key (recovery.ts),
- * so losing the login service's master secret doesn't lose every pyramid.
+ * Synchronous on purpose (node:crypto, so the Worker needs `nodejs_compat`):
+ * an app seals and opens inside SQL row loops and transactionSync.
  *
- * What this does not protect against: whoever runs the login service can
- * derive keys, an operator who deploys modified code can read what passes
- * through, and the server handles plaintext while it works (synthesis sends
- * it to Workers AI). It is encryption at rest, not end-to-end.
+ * What this does not protect against, and apps using it must say so: whoever
+ * runs the login service can derive keys, an operator who deploys modified
+ * code can read what passes through, and the server handles plaintext while
+ * it works. It is encryption at rest, not end-to-end.
  */
-import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto';
-import { recoveryWrap, type RecoveryWrap } from './recovery.js';
+import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto'
+import { recoveryWrap, type RecoveryWrap } from './recovery'
 
-const FORMAT = 1;
-const NONCE = 12;
-const TAG = 16;
-/** Bytes a sealed value adds to its plaintext: format byte, nonce, tag. */
-export const SEAL_OVERHEAD = 1 + NONCE + TAG;
+const FORMAT = 1
+const NONCE = 12
+const TAG = 16
+/** Bytes a sealed value adds to its plaintext: format byte, nonce, tag. Odd, so a sealed vector (n*4 + 29) is told from a plain one by length. */
+export const SEAL_OVERHEAD = 1 + NONCE + TAG
 
-const hmac = (key: Buffer, label: string | Buffer) => createHmac('sha256', key).update(label).digest();
-/** What SqlStorage wants for a BLOB: a bare ArrayBuffer, not a view into a larger one. */
-const toBlob = (b: Buffer): ArrayBuffer => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
-const fromBlob = (x: ArrayBuffer | Uint8Array): Buffer => (x instanceof Uint8Array ? Buffer.from(x.buffer, x.byteOffset, x.byteLength) : Buffer.from(x));
+const hmac = (key: Buffer, label: string | Buffer) => createHmac('sha256', key).update(label).digest()
+/** What SqlStorage and D1 want for a BLOB: a bare ArrayBuffer, not a view into a larger one. */
+const toBlob = (b: Buffer): ArrayBuffer => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer
+const fromBlob = (x: ArrayBuffer | Uint8Array): Buffer => (x instanceof Uint8Array ? Buffer.from(x.buffer, x.byteOffset, x.byteLength) : Buffer.from(x))
 
-function sealBytes(key: Buffer, plain: Buffer, aad: string, nonce: Buffer = randomBytes(NONCE)): Buffer {
-  const c = createCipheriv('aes-256-gcm', key, nonce);
-  c.setAAD(Buffer.from(aad));
-  const body = Buffer.concat([c.update(plain), c.final()]);
-  return Buffer.concat([Buffer.from([FORMAT]), nonce, body, c.getAuthTag()]);
+function sealRaw(key: Buffer, plain: Buffer, aad: string, nonce: Buffer = randomBytes(NONCE)): Buffer {
+  const c = createCipheriv('aes-256-gcm', key, nonce)
+  c.setAAD(Buffer.from(aad))
+  const body = Buffer.concat([c.update(plain), c.final()])
+  return Buffer.concat([Buffer.from([FORMAT]), nonce, body, c.getAuthTag()])
 }
 
-function openBytes(key: Buffer, blob: Buffer, aad: string): Buffer {
-  if (blob.length < SEAL_OVERHEAD || blob[0] !== FORMAT) throw new Error('unrecognised ciphertext');
-  const d = createDecipheriv('aes-256-gcm', key, blob.subarray(1, 1 + NONCE));
-  d.setAAD(Buffer.from(aad));
-  d.setAuthTag(blob.subarray(blob.length - TAG));
-  return Buffer.concat([d.update(blob.subarray(1 + NONCE, blob.length - TAG)), d.final()]);
+function openRaw(key: Buffer, blob: Buffer, aad: string): Buffer {
+  if (blob.length < SEAL_OVERHEAD || blob[0] !== FORMAT) throw new Error('unrecognised ciphertext')
+  const d = createDecipheriv('aes-256-gcm', key, blob.subarray(1, 1 + NONCE))
+  d.setAAD(Buffer.from(aad))
+  d.setAuthTag(blob.subarray(blob.length - TAG))
+  return Buffer.concat([d.update(blob.subarray(1 + NONCE, blob.length - TAG)), d.final()])
 }
 
-/** What a pyramid stores about its key: the DEK, wrapped. Useless without the person's key. */
+/** What the app stores about the key: the DEK, wrapped. Useless without the person's key or the recovery key. */
 export interface VaultRecord {
-  v: 1;
-  wrapped: string; // base64, the DEK sealed under the person's key
-  created: number;
-  /** base64, "pyramid" sealed under the DEK's data subkey: proves a DEK is this pyramid's (scripts/check-keys.ts, rekey). */
-  check?: string;
-  /** The DEK wrapped to the offline recovery key, when RECOVERY_PUBLIC_KEY is set. */
-  recovery?: RecoveryWrap;
+  v: 1
+  /** base64, the DEK sealed under the person's key */
+  wrapped: string
+  created: number
+  /** base64, "vault" sealed under the DEK's data subkey: proves a DEK belongs to this record (check-keys, rekey). */
+  check?: string
+  /** The DEK wrapped to the offline recovery key, when the app has RECOVERY_PUBLIC_KEY. */
+  recovery?: RecoveryWrap
 }
 
-/** The person's key from finereli-login (32 bytes, base64url) as raw bytes, or null if it isn't one. */
+/** A person's key from finereli-login (32 bytes, base64url) as raw bytes, or null if it isn't one. */
 export function personKey(b64url: string | null | undefined): Buffer | null {
-  if (!b64url) return null;
-  const raw = Buffer.from(b64url, 'base64url');
-  return raw.length === 32 ? raw : null;
+  if (!b64url) return null
+  const raw = Buffer.from(b64url, 'base64url')
+  return raw.length === 32 ? raw : null
 }
 
+/** A new vault and its record. Wrap to the recovery key too: `record.recovery = await vault.wrapForRecovery(pub)`. */
 export function createVault(key: Buffer): { record: VaultRecord; vault: Vault } {
-  const vault = new Vault(randomBytes(32));
-  return { record: { v: 1, wrapped: vault.wrapFor(key), created: Date.now(), check: vault.check() }, vault };
+  const vault = new Vault(randomBytes(32))
+  return { record: { v: 1, wrapped: vault.wrapFor(key), created: Date.now(), check: vault.check() }, vault }
 }
 
-/** The vault if `key` is the one this pyramid was made with, otherwise null. */
+/** The vault if `key` is the one the record was made with, otherwise null. */
 export function openVault(key: Buffer, record: VaultRecord): Vault | null {
-  try { return new Vault(openBytes(key, Buffer.from(record.wrapped, 'base64'), 'pyramid-dek')); } catch { return null; }
+  try { return new Vault(openRaw(key, Buffer.from(record.wrapped, 'base64'), 'vault-dek')) } catch { return null }
 }
 
-/** A vault from a DEK recovered offline, if it is this pyramid's (it opens the record's check). */
+/** A vault from a DEK recovered offline (recovery.ts), if it belongs to this record. The emergency rekey path. */
 export function vaultFromDek(dek: Buffer, record: VaultRecord): Vault | null {
-  if (dek.length !== 32 || !record.check) return null;
-  const v = new Vault(dek);
-  try { return openBytes(v.dataKey(), Buffer.from(record.check, 'base64'), 'check').toString() === 'pyramid' ? v : null; } catch { return null; }
+  if (dek.length !== 32 || !record.check) return null
+  const v = new Vault(dek)
+  try { return openRaw(v.dataKey(), Buffer.from(record.check, 'base64'), 'check').toString() === 'vault' ? v : null } catch { return null }
 }
 
-/** Seal a small value so only the holder of `token` can open it (export links carry the person's key this way). */
+/**
+ * Seal a small value so only the holder of `token` can open it. For links that
+ * must act for the person after their request ends (a backup download, a share
+ * accepted later): the link's token carries their key, and nothing plain is stored.
+ */
 export function sealForToken(token: string, plain: string): string {
-  return sealBytes(hmac(Buffer.from(token), 'pyramid-token'), Buffer.from(plain, 'utf8'), 'token').toString('base64');
+  return sealRaw(hmac(Buffer.from(token), 'vault-token'), Buffer.from(plain, 'utf8'), 'token').toString('base64')
 }
 export function openForToken(token: string, sealed: string): string | null {
-  try { return openBytes(hmac(Buffer.from(token), 'pyramid-token'), Buffer.from(sealed, 'base64'), 'token').toString('utf8'); } catch { return null; }
+  try { return openRaw(hmac(Buffer.from(token), 'vault-token'), Buffer.from(sealed, 'base64'), 'token').toString('utf8') } catch { return null }
 }
 
-/** Column labels, bound into each seal so a value can't be moved to another column. */
-export type Field = 'obs.text' | 'sum.text' | 'model.desc' | 'portrait.text' | 'portrait.why' | 'obs.vec' | 'sum.vec';
-
 export class Vault {
-  private readonly data: Buffer;
-  private readonly names: Buffer;
-  private readonly nameNonces: Buffer;
+  private readonly data: Buffer
+  private readonly lookups: Buffer
+  private readonly lookupNonces: Buffer
 
   constructor(private readonly dek: Buffer) {
-    // Independent subkeys, so the deterministic name scheme never shares a key with the random-nonce one.
-    this.data = hmac(dek, 'pyramid:data');
-    this.names = hmac(dek, 'pyramid:names');
-    this.nameNonces = hmac(dek, 'pyramid:name-nonces');
+    // Independent subkeys, so the deterministic scheme never shares a key with the random-nonce one.
+    this.data = hmac(dek, 'vault:data')
+    this.lookups = hmac(dek, 'vault:lookups')
+    this.lookupNonces = hmac(dek, 'vault:lookup-nonces')
   }
 
-  /** The DEK wrapped under a person's key, for the record. */
+  /** The DEK wrapped under a person's key: the record's `wrapped`, and the rekey path's new wrap. */
   wrapFor(key: Buffer): string {
-    return sealBytes(key, this.dek, 'pyramid-dek').toString('base64');
+    return sealRaw(key, this.dek, 'vault-dek').toString('base64')
   }
   /** The DEK wrapped to the offline recovery public key. */
   wrapForRecovery(publicKey: string): Promise<RecoveryWrap> {
-    return recoveryWrap(new Uint8Array(this.dek), publicKey);
+    return recoveryWrap(new Uint8Array(this.dek), publicKey)
   }
   /** The record's check value. */
   check(): string {
-    return sealBytes(this.data, Buffer.from('pyramid'), 'check').toString('base64');
+    return sealRaw(this.data, Buffer.from('vault'), 'check').toString('base64')
   }
   dataKey(): Buffer {
-    return this.data;
+    return this.data
   }
 
-  sealText(text: string, field: Field): ArrayBuffer {
-    return toBlob(sealBytes(this.data, Buffer.from(text, 'utf8'), field));
+  /** `label` names the column ('notes.text'): the same label must open it. */
+  sealText(text: string, label: string): ArrayBuffer {
+    return toBlob(sealRaw(this.data, Buffer.from(text, 'utf8'), label))
   }
-  openText(blob: ArrayBuffer | Uint8Array, field: Field): string {
-    return openBytes(this.data, fromBlob(blob), field).toString('utf8');
-  }
-
-  sealBytes(bytes: ArrayBuffer | Uint8Array, field: Field): ArrayBuffer {
-    return toBlob(sealBytes(this.data, fromBlob(bytes), field));
-  }
-  openBytes(blob: ArrayBuffer | Uint8Array, field: Field): ArrayBuffer {
-    return toBlob(openBytes(this.data, fromBlob(blob), field));
+  openText(blob: ArrayBuffer | Uint8Array, label: string): string {
+    return openRaw(this.data, fromBlob(blob), label).toString('utf8')
   }
 
-  /** The same name always seals to the same bytes, so `WHERE name = ?` and UNIQUE keep working. */
-  sealName(name: string): ArrayBuffer {
-    const nonce = hmac(this.nameNonces, name).subarray(0, NONCE);
-    return toBlob(sealBytes(this.names, Buffer.from(name, 'utf8'), 'model.name', nonce));
+  sealBytes(bytes: ArrayBuffer | Uint8Array, label: string): ArrayBuffer {
+    return toBlob(sealRaw(this.data, fromBlob(bytes), label))
   }
-  openName(blob: ArrayBuffer | Uint8Array): string {
-    return openBytes(this.names, fromBlob(blob), 'model.name').toString('utf8');
+  openBytes(blob: ArrayBuffer | Uint8Array, label: string): ArrayBuffer {
+    return toBlob(openRaw(this.data, fromBlob(blob), label))
+  }
+
+  /** The same value always seals to the same bytes (per label), so equality lookups and UNIQUE keep working. */
+  sealLookup(value: string, label: string): ArrayBuffer {
+    const nonce = hmac(this.lookupNonces, `${label}\u0000${value}`).subarray(0, NONCE)
+    return toBlob(sealRaw(this.lookups, Buffer.from(value, 'utf8'), label, nonce))
+  }
+  openLookup(blob: ArrayBuffer | Uint8Array, label: string): string {
+    return openRaw(this.lookups, fromBlob(blob), label).toString('utf8')
   }
 }

@@ -36,7 +36,7 @@ to try it encrypted.
    Copy the private key by hand (14 groups of 4; the last is a checksum) and keep it offline. Put the public key in `wrangler.jsonc` vars as `RECOVERY_PUBLIC_KEY`. Then, after a pyramid has been opened once, prove both secrets open it:
    ```bash
    curl -s -X POST https://<domain>/admin/sealed -H "x-admin-token: $ADMIN_TOKEN" -d '{"userId":"<sub>"}' > sealed.json
-   KEY_SECRET_2=... npx tsx scripts/check-keys.ts sealed.json <sub>
+   KEY_SECRET_2=... npx tsx scripts/check-keys.ts sealed.json https://pyramid.finereli.com <sub>
    ```
 
 3. **KV namespace** for the OAuth provider's tokens/grants:
@@ -84,7 +84,7 @@ The owner's next sign-in seals it.
 **If the login service's master secret is lost:** set a new one, then for each pyramid recover its data key with the recovery key and rewrap it under the key the new secret gives:
 
 ```bash
-npx tsx scripts/check-keys.ts sealed.json <sub> --print-dek        # type the recovery key
+npx tsx scripts/check-keys.ts sealed.json https://pyramid.finereli.com <sub> --print-dek        # type the recovery key
 curl -s -X POST https://<domain>/admin/rekey -H "x-admin-token: $ADMIN_TOKEN" -d '{"userId":"<sub>","dek":"<dek>","key":"<new person key>"}'
 ```
 
