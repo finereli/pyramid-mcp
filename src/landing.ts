@@ -18,9 +18,9 @@ const COPY = {
   headline: 'Long-term encrypted memory for your personal AI agent',
   subhead: "Add Pyramid so your agent can remember you the way a friend would: this week in sharp detail, the months before as the story of how things unfolded. It works with Claude, ChatGPT and any assistant that takes an MCP connector.",
   install: [
+    { tab: 'Claude Code', how: 'Run this, then type /mcp and sign in with Google:', code: 'claude mcp add --transport http pyramid https://pyramid.finereli.com/mcp' },
     { tab: 'Claude', how: 'Settings, Connectors, Add custom connector. Paste this and sign in with Google:', code: 'https://pyramid.finereli.com/mcp' },
     { tab: 'ChatGPT', how: 'Settings, Connectors, add a custom MCP server (it may need developer mode). Paste this and sign in with Google:', code: 'https://pyramid.finereli.com/mcp' },
-    { tab: 'Claude Code', how: 'Run this, then type /mcp and sign in with Google:', code: 'claude mcp add --transport http pyramid https://pyramid.finereli.com/mcp' },
     { tab: 'Other', how: 'Add this as a remote MCP server or connector, then sign in with Google:', code: 'https://pyramid.finereli.com/mcp' },
   ],
   button: 'Add it to your assistant',
@@ -181,7 +181,7 @@ a:focus-visible, button:focus-visible { outline: 3px solid var(--ink); outline-o
 .tab[aria-selected="true"] { background: var(--band); border-color: var(--rule); color: var(--ink); }
 .panel p { font-size: 15px; line-height: 1.45; color: var(--muted); margin: 0 0 10px; max-width: none; }
 .copyrow { display: flex; gap: 8px; align-items: stretch; }
-.copyrow code { flex: 1; display: block; padding: 10px 11px; border-radius: 10px; font-size: 12.5px; white-space: nowrap; overflow-x: auto; }
+.copyrow code { flex: 1; display: block; padding: 10px 11px; border-radius: 10px; font-size: 12.5px; white-space: normal; overflow-x: auto; }
 @media (min-width: 940px) { .copyrow code { font-size: 14px; padding: 11px 12px; } }
 .copy { flex: none; font: 700 14px/1 Figtree, ui-sans-serif, system-ui, sans-serif; padding: 0 12px; border-radius: 10px; border: 0; background: var(--accent); color: var(--accent-ink); cursor: pointer; }
 .section { padding-top: clamp(56px, 8vw, 104px); }
