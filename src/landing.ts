@@ -5,7 +5,8 @@
  * white ground, Figtree in four sizes set far apart, one accent per product. Above the fold, before any persuasion, the reader learns what this
  * is, what's new and why it matters (headline, subhead, a chat window playing
  * one scene). Then before / after / how to start, a few facts worth knowing,
- * the button again, and what it pairs well with.
+ * the button again, and one more thing: the other products, each with the headline
+ * and subhead from its own page.
  *
  * The chat window follows the landing-animation skill: one scene, played once,
  * server-rendered empty state, reduced motion respected, paused off screen.
@@ -25,32 +26,45 @@ const COPY = {
   button: 'Add it to your assistant',
   window: { title: 'Assistant', empty: "Ask me anything. I remember what you've told me.", emptyQuiet: 'Memory by Pyramid, encrypted', placeholder: 'Message your assistant...' },
   scene: {
-    q: 'We pulled off the highway on the way back and ended up on a tiny mountain road with wild horses!',
-    status: 'Thinking back...',
-    found: 'Remembered what you said in the spring',
-    a: "That's exactly the kind of detour you said you never have time for. You've wanted a trip with no schedule since the spring, and it sounds like you finally got one.",
+    q: 'Maya said yes to the trip!! Can you help me plan the first day?',
+    a: "That's great news. Last week you were worried she wouldn't get the time off. She's not a morning person, so maybe start slow: the market you wanted to see opens at ten, and that bakery near your rental is on the way.",
   },
   before: { h: 'Every chat starts from zero', p: [
-    "You open a new chat to plan Friday dinner with your sister's family. Before you can ask anything, you're explaining it all again: who Dana is, that her son stopped eating meat, that the Thai place was too loud last time.",
+    "You open a new chat to plan the first day in Lisbon. Before you can ask anything, you're explaining it all again: that you're going with your partner, Maya, that she's not a morning person, which market you wanted to see.",
     "You told ChatGPT half of this yesterday, and Claude the other half last month. All your assistant's built-in memory has is a note that you once asked about sourdough.",
   ] },
   after: { h: 'Pick up where you left off', p: [
-    "You open a new chat and type \u201cDinner with Dana's lot on Friday, any ideas?\u201d Your assistant already knows about the vegetarian nephew and the loud Thai place, and remembers you wanted to try somewhere near the park.",
-    "It's the same with Claude in the morning and ChatGPT at night: one long conversation that never starts over.",
+    "You type \u201cMaya said yes to the trip!\u201d Your assistant already knows who Maya is, that she's not a morning person, and which market you wanted to see.",
+    "It knows how the last few months went, too: her new job took over the spring, the two of you kept putting the trip off, and last week you weren't sure she'd get the time off at all. So it answers like someone who was there the whole time.",
   ] },
-  bridge: { h: 'Set it up in a minute', steps: [
+  bridge: { h: 'Set it up once, then just talk', steps: [
     { h: 'Add Pyramid to your assistant', p: 'Add this address as a connector (an MCP server) and sign in with Google.' },
-    { h: 'Talk the way you always do', p: "Your assistant writes down what matters in its own words and files each note under the people, projects and themes in your life. Recent notes stay word for word; older ones get folded into summaries, so a few thousand words can carry months or years." },
-    { h: 'Start any new conversation', p: "Your assistant reads what it remembers and what happened recently, and looks up the exact details only when it needs them. What it reads stays about the same size as your memory grows, so it doesn't get worse over time." },
+    { h: 'Talk the way you always do', p: "Your assistant writes down what matters in its own words. Recent notes stay word for word, and older ones get folded into summaries of how things went. The summaries are always loaded, so your assistant knows the gist without looking anything up, the way you do. When the details matter, it thinks back and finds the exact notes." },
+    { h: 'Tell it when it gets something wrong', p: "The correction gets written down like anything else, and what you say more than once counts for more in the summaries. So a mistake you've corrected doesn't keep coming back, and the things you keep returning to stick." },
   ] },
   worth: { h: 'Worth knowing', items: [
     { h: 'Encrypted', p: 'Your memory is encrypted at rest with a key of your own.' },
     { h: 'Yours to take with you', p: "Ask your assistant for an export and you'll get a one-use link to a full copy." },
+    { h: 'One memory for all your assistants', p: 'Claude in the morning and ChatGPT at night share one memory of you, and each keeps its own personality.' },
+    { h: "Doesn't get worse with time", p: 'What your assistant reads at the start of a conversation stays about the same size as your memory grows, a year in or five.' },
     { h: 'Open source', p: "Use the hosted copy or run your own on Cloudflare. There's no API key to bring." },
-    { h: 'Made for assistants you talk to', p: "Each assistant keeps its own personality over the one memory of you. It's not for unattended bots doing code review or bug fixes. I've been building it for years, through dozens of versions, and a handful of people use it every day." },
+    { h: 'Made for assistants you talk to', p: "It's not for unattended bots doing code review or bug fixes. I've been building it for years, through dozens of versions, and a handful of people use it every day." },
   ] },
   closing: 'Your next conversation can start where the last one ended.',
+  more: { h: 'One more thing', p: 'Pyramid works really well with this too.' },
 };
+
+/** The other products, each with the headline and subhead from its own page. */
+const PAIRS = [
+  {
+    name: 'WhatsApp MCP',
+    url: 'https://whatsapp.finereli.com',
+    color: 'light-dark(#128c4a, #3ccf7a)',
+    headline: 'Read-only WhatsApp access for your personal AI agent',
+    subhead: 'Ask Claude, ChatGPT or Grok what Dana said about Friday, or who sent the address. Nothing to install and nothing running on your laptop. Free, and encrypted at rest.',
+    why: 'When your assistant reads your chats, it learns who the people in them are. With Pyramid, it still knows them in the next conversation.',
+  },
+];
 
 const MCP = 'https://pyramid.finereli.com/mcp';
 const CLAUDE_CODE = `claude mcp add --transport http pyramid ${MCP}`;
@@ -61,7 +75,6 @@ const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 const pyramidIcon = '<svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 4 29 27H3Z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><path d="M9.6 16h12.8M6.3 21.8h19.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
 const sendIcon = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
 const arrowIcon = '<svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
-const checkIcon = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
 
 const CSS = `
 /* VOICE occasion, quiet: a product page for people who tinker with AI assistants
@@ -148,6 +161,10 @@ a:focus-visible, button:focus-visible { outline: 3px solid var(--ink); outline-o
 @keyframes blink { to { visibility: hidden; } }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
 @keyframes fade { from { opacity: 0; } }
+.dots { display: flex; gap: 5px; padding: 10px 2px; }
+.dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); opacity: .35; animation: blink 1s infinite; }
+.dots i:nth-child(2) { animation-delay: .15s; } .dots i:nth-child(3) { animation-delay: .3s; }
+@keyframes blink { 50% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .msg, .answer .w { animation: none; } .tool .spin { animation: none; } .caret { animation: none; } }
 
 
@@ -194,18 +211,22 @@ a:focus-visible, button:focus-visible { outline: 3px solid var(--ink); outline-o
 .closingband { background: var(--band); margin-top: clamp(56px, 8vw, 104px); }
 .closing { padding-top: clamp(48px, 7vw, 88px); padding-bottom: clamp(48px, 7vw, 88px); display: grid; gap: 24px; justify-items: start; }
 .closing h2 { margin: 0; max-width: 20ch; }
-.pair-list { margin-top: 4px; display: grid; gap: 14px; max-width: 36rem; }
-.pair { display: grid; gap: 4px; padding: 20px 22px; border: 2px solid var(--rule); border-radius: 16px; text-decoration: none; color: inherit; }
-.pair:hover { border-color: var(--accent); }
-.pair strong { font: 700 1.15rem/1.3 Figtree, ui-sans-serif, system-ui, sans-serif; }
-footer { margin-top: clamp(64px, 9vw, 120px); padding-top: 24px; padding-bottom: 48px; border-top: 1px solid var(--rule); color: var(--muted); }
+.more .lead { margin: 0 0 28px; }
+.pair-list { display: grid; gap: 18px; max-width: 46rem; }
+.pair { display: grid; gap: 10px; padding: 28px 28px 26px; border: 2px solid var(--rule); border-radius: 22px; text-decoration: none; color: inherit; }
+.pair:hover { border-color: var(--pc); }
+.pname { font: 700 15px/1 Figtree, ui-sans-serif, system-ui, sans-serif; color: var(--pc); }
+.pair strong { font: 800 clamp(1.5rem, 4vw, 2rem)/1.1 Figtree, ui-sans-serif, system-ui, sans-serif; letter-spacing: -0.02em; }
+.pair .why { font-size: 16px; }
+.go { font-weight: 700; color: var(--pc); }
+footer.wrap { margin-top: clamp(72px, 10vw, 128px); padding-top: 24px; padding-bottom: 48px; border-top: 1px solid var(--rule); color: var(--muted); }
 footer p { margin: 0; max-width: none; }
 `;
 
 function chatScript(): string {
   return `
 (function () {
-  var SCENE = ${JSON.stringify(COPY.scene)}, STATUS = ${JSON.stringify(COPY.scene.status)}, CHECK = ${JSON.stringify(checkIcon)};
+  var SCENE = ${JSON.stringify(COPY.scene)};
   var $ = function (id) { return document.getElementById(id); };
   // ---- the chat ----
   var thread = $('thread'), typed = $('typed'), field = $('field'), send = $('send');
@@ -216,7 +237,7 @@ function chatScript(): string {
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
     thread.innerHTML = '';
     thread.appendChild(el('msg me', esc(SCENE.q)));
-    thread.appendChild(el('msg ai', '<div class="tool"><span class="tick">' + CHECK + '</span>' + esc(SCENE.found) + '</div><div class="answer">' + esc(SCENE.a) + '</div>'));
+    thread.appendChild(el('msg ai', '<div class="answer">' + esc(SCENE.a) + '</div>'));
     return;
   }
 
@@ -240,11 +261,10 @@ function chatScript(): string {
     empty.className = 'empty gone'; await pause(400); thread.removeChild(empty);
     thread.appendChild(el('msg me', esc(s.q)));
     await pause(650);
-    var ai = el('msg ai'), tool = el('tool', '<span class="spin"></span><span class="t">' + esc(STATUS) + '</span>'), ans = el('answer');
-    ai.appendChild(tool); ai.appendChild(ans); thread.appendChild(ai);
-    await pause(2100);
-    tool.innerHTML = '<span class="tick">' + CHECK + '</span>' + esc(s.found);
-    await pause(350);
+    var ai = el('msg ai'), dots = el('dots', '<i></i><i></i><i></i>'), ans = el('answer');
+    ai.appendChild(dots); ai.appendChild(ans); thread.appendChild(ai);
+    await pause(1300);
+    ai.removeChild(dots);
     var words = s.a.split(' ');
     for (var j = 0; j < words.length; j++) {
       var w = document.createElement('span'); w.className = 'w'; w.textContent = (j ? ' ' : '') + words[j]; ans.appendChild(w);
@@ -330,10 +350,11 @@ function page(): string {
   </section>
 </div>
 
-<section class="wrap section" aria-labelledby="pairs-h">
-  <h2 id="pairs-h">Pairs well with</h2>
+<section class="wrap section more" aria-labelledby="more-h">
+  <h2 id="more-h">${esc(c.more.h)}</h2>
+  <p class="lead">${esc(c.more.p)}</p>
   <div class="pair-list">
-    <a class="pair" href="https://whatsapp.finereli.com" rel="noopener"><strong>WhatsApp MCP</strong><span class="muted">Connect ChatGPT, Claude or Grok to your WhatsApp.</span></a>
+    ${PAIRS.map((p) => `<a class="pair" href="${p.url}" style="--pc: ${p.color}"><span class="pname">${esc(p.name)}</span><strong>${esc(p.headline)}</strong><span>${esc(p.subhead)}</span><span class="muted why">${esc(p.why)}</span><span class="go">${esc(p.url.replace('https://', ''))} \u2192</span></a>`).join('\n    ')}
   </div>
 </section>
 
