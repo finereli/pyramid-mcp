@@ -12,17 +12,23 @@
  */
 
 const COPY = {
-  title: 'Pyramid - Long-term encrypted AI memory for personal agents',
-  description: 'Pyramid is long-term, encrypted memory for personal agents like Claude and ChatGPT. A new conversation feels like picking up with someone who knows you, not like a database lookup.',
-  headline: 'Talk to an AI that remembers you like a friend does',
-  subhead: 'Pyramid is long-term, encrypted memory for personal agents like Claude and ChatGPT. A new conversation feels like picking up with someone who knows you, not like a database lookup.',
+  title: 'Pyramid - Long-term encrypted memory for your personal AI agent',
+  description: 'Long-term encrypted memory for your personal AI agent, so it can remember you the way a friend would: this week in sharp detail, the months before as the story of how things unfolded.',
+  headline: 'Long-term encrypted memory for your personal AI agent',
+  subhead: "Add Pyramid so your agent can remember you the way a friend would: this week in sharp detail, the months before as the story of how things unfolded. It works with Claude, ChatGPT and any assistant that takes an MCP connector.",
+  install: [
+    { tab: 'Claude', how: 'Settings, Connectors, Add custom connector. Paste this and sign in with Google:', code: 'https://pyramid.finereli.com/mcp' },
+    { tab: 'ChatGPT', how: 'Settings, Connectors, add a custom MCP server (it may need developer mode). Paste this and sign in with Google:', code: 'https://pyramid.finereli.com/mcp' },
+    { tab: 'Claude Code', how: 'Run this, then type /mcp and sign in with Google:', code: 'claude mcp add --transport http pyramid https://pyramid.finereli.com/mcp' },
+    { tab: 'Other', how: 'Add this as a remote MCP server or connector, then sign in with Google:', code: 'https://pyramid.finereli.com/mcp' },
+  ],
   button: 'Add it to your assistant',
   window: { title: 'Assistant', empty: "Ask me anything. I remember what you've told me.", emptyQuiet: 'Memory by Pyramid, encrypted', placeholder: 'Message your assistant...' },
   scene: {
-    q: 'Maya said yes to the trip!! Can you help me plan the first day?',
-    status: 'Remembering Maya and the Lisbon trip...',
-    found: 'Remembered Maya and the Lisbon trip',
-    a: "That's great news. Last week you were worried she wouldn't get the time off. She's not a morning person, so maybe start slow: the market you wanted to see opens at ten, and that bakery near your rental is on the way.",
+    q: 'We pulled off the highway on the way back and ended up on a tiny mountain road with wild horses!',
+    status: 'Thinking back...',
+    found: 'Remembered what you said in the spring',
+    a: "That's exactly the kind of detour you said you never have time for. You've wanted a trip with no schedule since the spring, and it sounds like you finally got one.",
   },
   before: { h: 'Every chat starts from zero', p: [
     "You open a new chat to plan Friday dinner with your sister's family. Before you can ask anything, you're explaining it all again: who Dana is, that her son stopped eating meat, that the Thai place was too loud last time.",
@@ -54,6 +60,7 @@ const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 
 const pyramidIcon = '<svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 4 29 27H3Z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><path d="M9.6 16h12.8M6.3 21.8h19.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
 const sendIcon = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
+const arrowIcon = '<svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
 const checkIcon = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
 
 const CSS = `
@@ -80,7 +87,7 @@ code { background: var(--code); border-radius: 6px; padding: 2px 7px; font: 0.82
 .muted { color: var(--muted); }
 
 /* four sizes: display, section, body (19px), small (15px) */
-h1 { font: 800 clamp(2.4rem, 8.4vw, 3.9rem)/1.03 Figtree, ui-sans-serif, system-ui, sans-serif; letter-spacing: -0.03em; margin: 0 0 18px; }
+h1 { font: 800 clamp(2.3rem, 8.2vw, 3.3rem)/1.03 Figtree, ui-sans-serif, system-ui, sans-serif; letter-spacing: -0.03em; margin: 0 0 18px; }
 h2 { font: 800 clamp(1.8rem, 5vw, 2.7rem)/1.08 Figtree, ui-sans-serif, system-ui, sans-serif; letter-spacing: -0.025em; margin: 0 0 18px; }
 h3 { font: 700 1.15rem/1.3 Figtree, ui-sans-serif, system-ui, sans-serif; margin: 0 0 6px; }
 .small, .muted.alt, footer { font-size: 15px; }
@@ -97,14 +104,14 @@ a:focus-visible, button:focus-visible { outline: 3px solid var(--ink); outline-o
 .top a.small { text-decoration: none; color: var(--muted); }
 
 .heroband { background: var(--band); }
-.hero { display: grid; gap: 20px; padding-top: 22px; padding-bottom: 40px; grid-template-areas: "text" "window" "actions"; }
-.hero-text { grid-area: text; } .window { grid-area: window; } .actions { grid-area: actions; }
+.hero { display: grid; gap: 18px; padding-top: 20px; padding-bottom: 40px; grid-template-areas: "text" "install" "window"; }
+.hero-text { grid-area: text; } .window { grid-area: window; } .install { grid-area: install; }
 .lede { font-size: 1.05rem; line-height: 1.5; margin: 0; color: var(--ink); }
-@media (max-width: 600px) { .actions .ghost { display: none; } }
+
 .actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 @media (min-width: 940px) {
-  .hero { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "text window" "actions window"; column-gap: 64px; row-gap: 28px; align-items: end; padding-top: 64px; padding-bottom: 80px; }
-  .actions { align-self: start; }
+  .hero { grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr); grid-template-areas: "text window" "install window"; column-gap: 64px; row-gap: 28px; align-items: end; padding-top: 64px; padding-bottom: 80px; }
+  .install { align-self: start; }
   .lede { font-size: 1.3rem; }
 }
 
@@ -144,17 +151,35 @@ a:focus-visible, button:focus-visible { outline: 3px solid var(--ink); outline-o
 @media (prefers-reduced-motion: reduce) { .msg, .answer .w { animation: none; } .tool .spin { animation: none; } .caret { animation: none; } }
 
 
-.window { height: 394px; box-shadow: 0 1px 1px rgba(0,0,0,.04), 0 18px 40px -16px rgba(60,40,10,.28); }
+.window { height: 362px; box-shadow: 0 1px 1px rgba(0,0,0,.04), 0 18px 40px -16px rgba(60,40,10,.28); }
 @media (min-width: 940px) { .window { height: 460px; } }
 .thread { padding: 14px 14px 6px; gap: 10px; font-size: 15.5px; line-height: 1.45; }
 @media (min-width: 940px) { .thread { font-size: 16.5px; padding: 20px 20px 10px; gap: 14px; } }
 .empty b { font-size: 1.05rem; }
 .composer { padding: 10px 12px 12px; }
 
+.install { background: var(--theirs); border: 1px solid var(--rule); border-radius: 16px; padding: 12px 14px 14px; }
+.tabs { display: flex; flex-wrap: wrap; gap: 2px; margin: 0 0 8px; }
+.tab { font: 700 14px/1 Figtree, ui-sans-serif, system-ui, sans-serif; padding: 8px 10px; border-radius: 999px; border: 1px solid transparent; background: none; color: var(--muted); cursor: pointer; }
+.tab[aria-selected="true"] { background: var(--band); border-color: var(--rule); color: var(--ink); }
+.panel p { font-size: 15px; line-height: 1.45; color: var(--muted); margin: 0 0 10px; max-width: none; }
+.copyrow { display: flex; gap: 8px; align-items: stretch; }
+.copyrow code { flex: 1; display: block; padding: 10px 11px; border-radius: 10px; font-size: 12.5px; white-space: nowrap; overflow-x: auto; }
+@media (min-width: 940px) { .copyrow code { font-size: 14px; padding: 11px 12px; } }
+.copy { flex: none; font: 700 14px/1 Figtree, ui-sans-serif, system-ui, sans-serif; padding: 0 12px; border-radius: 10px; border: 0; background: var(--accent); color: var(--accent-ink); cursor: pointer; }
 .section { padding-top: clamp(56px, 8vw, 104px); }
-.ba { display: grid; gap: 44px; }
-@media (min-width: 940px) { .ba { grid-template-columns: 1fr 1fr; gap: 72px; } }
-.ba .after h2 { color: var(--accent); }
+.ba { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 940px) { .ba { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 22px; align-items: stretch; } }
+.card { border-radius: 22px; padding: 26px 26px 10px; }
+.before.card { background: var(--fog); }
+.after.card { background: var(--band); }
+.card h2 { font-size: clamp(1.6rem, 4.2vw, 2.2rem); }
+.tag { display: inline-block; font: 700 14px/1 Figtree, ui-sans-serif, system-ui, sans-serif; padding: 7px 12px; border-radius: 999px; margin-bottom: 14px; }
+.before .tag { background: var(--rule); color: var(--muted); }
+.after .tag { background: var(--accent); color: var(--accent-ink); }
+.arrow { display: grid; place-items: center; color: var(--accent); }
+.arrow svg { transform: rotate(90deg); }
+@media (min-width: 940px) { .arrow svg { transform: none; } }
 .steps { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 36px; counter-reset: step; }
 @media (min-width: 940px) { .steps { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 48px; } }
 .steps > li { counter-increment: step; }
@@ -267,17 +292,20 @@ function page(): string {
     </div>
     <figcaption class="sr">An example. In a new conversation, someone asks "${esc(c.scene.q)}", the assistant checks its memory and answers: ${esc(c.scene.a)}</figcaption>
   </figure>
-  <div class="actions">
-    <a class="button" href="#connect">${esc(c.button)}</a>
-    <a class="ghost" href="${REPO}" rel="noopener">Open source</a>
+  <div class="install" id="install">
+    <div class="tabs" role="tablist" aria-label="Add Pyramid to">
+      ${c.install.map((t, i) => `<button class="tab" role="tab" id="tab${i}" aria-controls="panel${i}" aria-selected="${i === 0}" type="button">${esc(t.tab)}</button>`).join('')}
+    </div>
+    ${c.install.map((t, i) => `<div class="panel" role="tabpanel" id="panel${i}" aria-labelledby="tab${i}"${i ? ' hidden' : ''}><p>${esc(t.how)}</p><div class="copyrow"><code>${esc(t.code)}</code><button class="copy" type="button" data-copy="${esc(t.code)}">Copy</button></div></div>`).join('\n    ')}
   </div>
 </section>
 </div>
 
 <section class="wrap section">
   <div class="ba">
-    <div class="before"><h2>${esc(c.before.h)}</h2>${c.before.p.map((p) => `<p>${esc(p)}</p>`).join('')}</div>
-    <div class="after"><h2>${esc(c.after.h)}</h2>${c.after.p.map((p) => `<p>${esc(p)}</p>`).join('')}</div>
+    <div class="before card"><span class="tag">Without Pyramid</span><h2>${esc(c.before.h)}</h2>${c.before.p.map((p) => `<p>${esc(p)}</p>`).join('')}</div>
+    <div class="arrow" aria-hidden="true">${arrowIcon}</div>
+    <div class="after card"><span class="tag">With Pyramid</span><h2>${esc(c.after.h)}</h2>${c.after.p.map((p) => `<p>${esc(p)}</p>`).join('')}</div>
   </div>
 </section>
 
@@ -298,7 +326,7 @@ function page(): string {
 <div class="closingband">
   <section class="wrap closing">
     <h2>${esc(c.closing)}</h2>
-    <a class="button" href="#connect">${esc(c.button)}</a>
+    <a class="button" href="#install">${esc(c.button)}</a>
   </section>
 </div>
 
@@ -313,7 +341,21 @@ function page(): string {
   <p><a href="${REPO}">Source on GitHub</a>. <a href="${REPO}/blob/main/SETUP.md">Run your own</a>.</p>
 </footer>
 </main>
-<script>${chatScript()}</script>
+<script>${chatScript()}
+(function () {
+  var tabs = document.querySelectorAll('.tab');
+  Array.prototype.forEach.call(tabs, function (t, i) {
+    t.onclick = function () {
+      Array.prototype.forEach.call(tabs, function (u, j) { u.setAttribute('aria-selected', String(i === j)); document.getElementById('panel' + j).hidden = i !== j; });
+    };
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('.copy'), function (b) {
+    b.onclick = function () {
+      var done = function (t) { b.textContent = t; setTimeout(function () { b.textContent = 'Copy'; }, 1800); };
+      if (navigator.clipboard) navigator.clipboard.writeText(b.getAttribute('data-copy')).then(function () { done('Copied'); }, function () { done('Select it'); }); else done('Select it');
+    };
+  });
+})();</script>
 </body>
 </html>`;
 }
