@@ -15,10 +15,10 @@ export const CONTENT: LandingContent = {
   icon: pyramidIcon,
   theme: { accent: '#9a5a00', accentDark: '#f0a845', band: '#fbf3e4', bandDark: '#1d1912' },
   title: 'Pyramid - Long-term encrypted memory for personal AI agents',
-  description: "Long-term encrypted memory for personal AI agents. With Pyramid, your agent can start every conversation already familiar with the people in your life, the projects you're working on and what you're trying to achieve.",
+  description: "Long-term encrypted memory for personal AI agents. With Pyramid, your agent can start every conversation already knowing your partner's name, how you like your posts written and why last month's plan changed, so each time you have less to explain.",
   headline: 'Long-term encrypted memory for personal AI agents',
   subhead: [
-    "With Pyramid, your agent can start every conversation already familiar with the people in your life, the projects you're working on and what you're trying to achieve, and can bring up what matters before you think to mention it.",
+    "With Pyramid, your agent can start every conversation already knowing your partner's name, how you like your posts written and why last month's plan changed, so each time you have less to explain.",
     'Works with Claude, ChatGPT, Grok and any other assistant that supports MCP.',
   ],
   install: { label: 'Add Pyramid to', tabs: [
