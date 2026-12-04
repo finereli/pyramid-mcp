@@ -1,4 +1,4 @@
-// pwa-kit: landing/functions/page.ts v3
+// pwa-kit: landing/functions/page.ts v4
 /**
  * page.ts - the landing page shared by the Fleet (Pyramid, WhatsApp MCP, Mesh, Slow Reader...).
  *

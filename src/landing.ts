@@ -15,10 +15,10 @@ export const CONTENT: LandingContent = {
   icon: pyramidIcon,
   theme: { accent: '#9a5a00', accentDark: '#f0a845', band: '#fbf3e4', bandDark: '#1d1912' },
   title: 'Pyramid - Long-term encrypted memory for personal AI agents',
-  description: "Long-term encrypted memory for personal AI agents. With Pyramid, your agent can start every conversation already familiar with the people in your life, the projects you're working on and what you're working toward.",
+  description: "Long-term encrypted memory for personal AI agents. With Pyramid, your agent can start every conversation already familiar with the people in your life, the projects you're working on and what you're trying to achieve.",
   headline: 'Long-term encrypted memory for personal AI agents',
   subhead: [
-    "With Pyramid, your agent can start every conversation already familiar with the people in your life, the projects you're working on and what you're working toward, and can bring up what matters before you think to mention it.",
+    "With Pyramid, your agent can start every conversation already familiar with the people in your life, the projects you're working on and what you're trying to achieve, and can bring up what matters before you think to mention it.",
     'Works with Claude, ChatGPT, Grok and any other assistant that supports MCP.',
   ],
   install: { label: 'Add Pyramid to', tabs: [
@@ -32,15 +32,15 @@ export const CONTENT: LandingContent = {
     connector: 'Pyramid',
     caption: 'An example of Claude using Pyramid, in a new conversation',
     q: 'Maya said yes to the trip!! Can you help me plan the first day?',
-    a: "That's great news. In June it looked like the trip was off for good. She's not a morning person, so maybe start slow: the market you wanted to see opens at ten, and that bakery near your rental is on the way.",
+    a: "That's great news. Last week you weren't sure she'd get the time off. She's not a morning person, so maybe start slow: the market you wanted to see opens at ten, and that bakery near your rental is on the way.",
   },
   before: { h: 'Every chat starts from zero', p: [
     "You open a new chat to plan the first day in Lisbon. Before you can ask anything, you're explaining it all again: that you're going with your partner, Maya, that she's not a morning person, which market you wanted to see.",
     "You told ChatGPT half of this yesterday, and Claude the other half last month. All your assistant's built-in memory has is a note that you once asked about sourdough.",
   ] },
-  after: { h: "What's current, and how it got there", p: [
-    "You type \u201cMaya said yes to the trip!\u201d Your assistant knows the trip was meant for April, that you called it off in June when she started her new job, and that last week you weren't sure she'd get the time off at all.",
-    "The April dates are history now. So your assistant starts from where things stand today, and still remembers older details, like Maya not being a morning person.",
+  after: { h: 'Pick up where you left off', p: [
+    "You type \u201cMaya said yes to the trip!\u201d Your assistant already knows who Maya is, that she's not a morning person, and which market you wanted to see.",
+    "Your assistant knows how the last few months went, too: Maya started a new job in the spring, the two of you kept putting the trip off, and last week you weren't sure she'd get the time off at all. So the answer starts from where things stand today.",
   ] },
   bridge: { h: 'Set it up once, then just talk', steps: [
     { h: 'Add Pyramid to your assistant', p: 'Add this address as a connector (an MCP server) and sign in with Google.',
