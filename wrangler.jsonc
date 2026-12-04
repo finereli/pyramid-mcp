@@ -20,12 +20,19 @@
   // embedding blobs). Keyed by Google OAuth `sub`.
   "durable_objects": {
     "bindings": [
-      { "name": "MEMORY_DO", "class_name": "MemoryDO" }
+      { "name": "MEMORY_DO", "class_name": "MemoryDO" },
+      // Visits and signups, one object for everyone (stats.ts).
+      { "name": "STATS_DO", "class_name": "StatsDO" }
     ]
   },
   "migrations": [
-    { "tag": "v1", "new_sqlite_classes": ["MemoryDO"] }
+    { "tag": "v1", "new_sqlite_classes": ["MemoryDO"] },
+    { "tag": "v2", "new_sqlite_classes": ["StatsDO"] }
   ],
+
+  // An email to the operator every 10 signups (stats.ts), through Email Routing on
+  // finereli.com. The address it goes to is the ALERT_TO secret, verified there.
+  "send_email": [{ "name": "ALERT_EMAIL" }],
 
   // OAuth token/grant store (required by @cloudflare/workers-oauth-provider).
   // Create with: wrangler kv namespace create OAUTH_KV → paste the id here.
@@ -36,7 +43,8 @@
   // The public half of the offline recovery key (src/recovery.ts, SETUP.md).
   // It can lock a vault but never open one; safe to publish.
   "vars": {
-    "RECOVERY_PUBLIC_KEY": "zF-kEFAi1pSHysBXcanYDdeFzik9buzC1RU_PqvgxX4"
+    "RECOVERY_PUBLIC_KEY": "zF-kEFAi1pSHysBXcanYDdeFzik9buzC1RU_PqvgxX4",
+    "ALERT_FROM": "pyramid-mcp@finereli.com"
   },
 
   // finereli-login's KeyApi: trades a Slow Reader token for the reader's Pyramid
@@ -45,7 +53,7 @@
     { "binding": "LOGIN", "service": "finereli-login", "entrypoint": "KeyApi" }
   ]
 
-  // Secrets (set via `wrangler secret put`; never commit): ADMIN_TOKEN.
+  // Secrets (set via `wrangler secret put`; never commit): ADMIN_TOKEN, ALERT_TO.
   // Sign-in needs no secret here: finereli-login holds the Google client and
   // the master key. Local dev (.dev.vars, gitignored): DEV_AUTH=true.
   // See SETUP.md.

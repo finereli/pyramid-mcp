@@ -21,6 +21,7 @@
 import type { Env } from './index.js';
 import { landingResponse } from './landing.js';
 import { articleResponse, ARTICLE_PATH } from './article.js';
+import { countVisit } from './stats.js';
 import { AGENT_HEADER, DEFAULT_AGENT, agentForClient, isValidAgent } from './agents.js';
 import { KEY_HEADER } from './memory-do.js';
 import { redeemWithKey } from './login-key';
@@ -41,15 +42,17 @@ function cookie(request: Request, name: string): string | null {
 // ---------- defaultHandler: sign-in through finereli-login ----------
 
 export const loginAuthHandler = {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const origin = url.origin;
 
     // 0. Browser hitting the root → the human-facing landing page.
     if (url.pathname === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
+      countVisit(request, env, ctx, '/');
       return landingResponse();
     }
     if (url.pathname === ARTICLE_PATH && (request.method === 'GET' || request.method === 'HEAD')) {
+      countVisit(request, env, ctx, ARTICLE_PATH);
       return articleResponse();
     }
 

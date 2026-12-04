@@ -13,12 +13,13 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import { OAuthProvider } from '@cloudflare/workers-oauth-provider';
 import type { OAuthHelpers } from '@cloudflare/workers-oauth-provider';
 import { MemoryDO } from './memory-do.js';
+import { StatsDO } from './stats.js';
 import { devHandler, adminHandler } from './dev-handler.js';
 import { loginAuthHandler, mcpApiHandler } from './oauth.js';
 import type { LoginKeyApi } from './login-key';
 import { apiHandler } from './api.js';
 
-export { MemoryDO };
+export { MemoryDO, StatsDO };
 
 /**
  * The API for Eli's apps (api.ts), reached only through a service binding:
@@ -45,6 +46,12 @@ export interface Env {
   DEV_AUTH?: string;
   ADMIN_TOKEN?: string;
   LOGIN_ISSUER?: string; // a stand-in login service, for local tests only
+  /** Visits and signups (stats.ts). */
+  STATS_DO?: DurableObjectNamespace<StatsDO>;
+  /** Signup emails: a send_email binding, the operator's address (a secret) and the From address. */
+  ALERT_EMAIL?: SendEmail;
+  ALERT_TO?: string;
+  ALERT_FROM?: string;
 }
 
 // Single-user server — no reason to force a monthly re-auth. The library's

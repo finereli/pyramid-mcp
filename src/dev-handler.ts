@@ -7,6 +7,7 @@
  */
 import type { Env } from './index.js';
 import { landingResponse } from './landing.js';
+import { trafficSummary } from './stats.js';
 import { articleResponse, ARTICLE_PATH } from './article.js';
 import { RECALL_RECENCY, RECALL_SUMMARIES } from './mcp.js';
 import { splitStatements } from './dump.js';
@@ -55,6 +56,11 @@ export async function adminHandler(request: Request, env: Env): Promise<Response
   }
   const url = new URL(request.url);
   const stubFor = (uid: string) => env.MEMORY_DO.get(env.MEMORY_DO.idFromName(uid));
+
+  // Visits and signups per day (stats.ts): GET /admin/traffic?days=30
+  if (url.pathname === '/admin/traffic' && request.method === 'GET') {
+    return Response.json(await trafficSummary(env, Math.min(365, Math.max(1, Number(url.searchParams.get('days')) || 30))));
+  }
 
   // A sealed pyramid (vault.ts) is the person's: the operator can't read or
   // write it from here, even while a request of theirs has it open. Only

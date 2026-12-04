@@ -17,6 +17,7 @@
  * later tasks.
  */
 import { DurableObject } from 'cloudflare:workers';
+import { countSignup, type StatsEnv } from './stats.js';
 import { handleMcpRequest } from './mcp.js';
 import { synthesize, looksLikeReasoning } from './synth.js';
 import { embed, embedOne, EMBEDDING_DIM } from './embeddings.js';
@@ -57,6 +58,8 @@ export interface Env {
   RECOVERY_PUBLIC_KEY?: string;
   /** This app's public origin, for links (export). Defaults to the origin requests arrive on. */
   PUBLIC_ORIGIN?: string;
+  /** Visits and signups (stats.ts). */
+  STATS_DO?: StatsEnv['STATS_DO'];
 }
 
 /** The self model's description; each agent gets its own self model (see agents.ts). */
@@ -347,11 +350,14 @@ export class MemoryDO extends DurableObject<Env> {
       const { record, vault } = createVault(key);
       if (this.env.RECOVERY_PUBLIC_KEY) record.recovery = await vault.wrapForRecovery(this.env.RECOVERY_PUBLIC_KEY);
       const started = Date.now();
+      // A pyramid with no notes yet, sealed for the first time, is a new person (stats.ts).
+      const isNew = this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM observations').one().n === 0;
       this.ctx.storage.transactionSync(() => {
         const { rows } = this.sealInPlace(vault);
         this.setConfig('vault', JSON.stringify(record));
         console.log('[unlock] sealed', { rows, ms: Date.now() - started });
       });
+      if (isNew) this.ctx.waitUntil(countSignup(this.env));
       this.vault = vault;
     }
     this.vaultKey = keyB64;
