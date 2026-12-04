@@ -1,4 +1,4 @@
-// pwa-kit: landing/functions/page.ts v1
+// pwa-kit: landing/functions/page.ts v2
 /**
  * page.ts - the landing page shared by the Fleet (Pyramid, WhatsApp MCP, Mesh, Slow Reader...).
  *
@@ -11,10 +11,14 @@
  * The picture is either a chat in Claude (an add-on shown inside the product it adds to,
  * played once, following the landing-animation skill) or the app's own HTML (a screenshot,
  * a phone frame).
+ *
+ * renderArticle() puts a longer piece (an opinion article linked from the page) in the same
+ * look: the same top bar, type and accent, one readable column, and a close back to the start.
  */
 import { FLEET, claudeMark, openaiMark, type FleetProduct } from './fleet.js';
 
 export interface InstallTab { tab: string; how: string; code: string }
+export interface Link { label: string; href: string }
 export interface Block { h: string; p: string }
 export interface Step extends Block { /** extra HTML under the step, trusted */ extra?: string }
 
@@ -39,14 +43,38 @@ export interface LandingContent {
   before: { h: string; p: string[] };
   after: { h: string; p: string[] };
   bridge: { h: string; steps: Step[] };
+  /** An idea the reader needs to see why this product is different (Pyramid: memory versus a
+   *  database), after the steps, with an optional link to read more. */
+  explain?: { h: string; p: string[]; link?: Link };
   /** The rest of the benefits and the objections still open. */
   worth: { h: string; items: Block[] };
   closing: { h: string; button: string; href: string };
   /** One more thing: the other Fleet products to show, by name, each with why it goes with this one. */
   more?: { h: string; p: string; products: { name: string; why: string }[] };
+  /** Top bar links (an article, say), shown before topLink. */
+  nav?: Link[];
   /** Top bar link (usually GitHub) and footer links. */
-  topLink?: { label: string; href: string };
-  footer: { label: string; href: string }[];
+  topLink?: Link;
+  footer: Link[];
+}
+
+/** A longer piece in the same look, linked from the landing page. */
+export interface ArticleContent {
+  name: string;
+  icon: string;
+  theme: LandingContent['theme'];
+  title: string;
+  description: string;
+  headline: string;
+  /** A line under the headline saying what the piece is. */
+  deck?: string;
+  byline?: string;
+  /** The body, as trusted HTML (h2, p, ul, blockquote). */
+  body: string;
+  closing?: { h: string; button: string; href: string };
+  nav?: Link[];
+  topLink?: Link;
+  footer: Link[];
 }
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
@@ -94,7 +122,9 @@ h3 { font: 700 1.15rem/1.3 ${F}; margin: 0 0 6px; }
 .top { display: flex; align-items: center; justify-content: space-between; padding-top: 18px; }
 .brand { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; font: 800 1.15rem/1 ${F}; }
 .brand svg { display: block; color: var(--accent); }
+.toplinks { display: flex; gap: 18px; }
 .top a.small { text-decoration: none; color: var(--muted); }
+.top a.small:hover { color: var(--ink); }
 .hero { display: grid; gap: 18px; padding-top: 20px; padding-bottom: 40px; grid-template-areas: "text" "install" "picture"; }
 .hero-text { grid-area: text; } .picture { grid-area: picture; margin: 0; } .install { grid-area: install; }
 .lede { font-size: 1.05rem; line-height: 1.5; margin: 0; }
@@ -193,6 +223,20 @@ h3 { font: 700 1.15rem/1.3 ${F}; margin: 0 0 6px; }
 .pair strong { font: 800 clamp(1.5rem, 4vw, 2rem)/1.1 ${F}; letter-spacing: -0.02em; }
 .pair .why { font-size: 16px; }
 .go { font-weight: 700; color: var(--pc); }
+.readmore { font-weight: 700; color: var(--accent); text-decoration: none; }
+.readmore:hover { text-decoration: underline; }
+
+/* An article */
+.article-head { padding-top: clamp(28px, 6vw, 72px); padding-bottom: clamp(36px, 6vw, 72px); }
+.article-head h1, .article-head .deck, .article-head .byline { max-width: 40rem; }
+.deck { font-size: 1.15rem; line-height: 1.5; margin: 0 0 14px; }
+@media (min-width: 940px) { .deck { font-size: 1.3rem; } }
+.byline { color: var(--muted); font-size: 15px; margin: 0; }
+.article { padding-top: clamp(36px, 6vw, 64px); }
+.article > * { max-width: 40rem; }
+.article h2 { font-size: clamp(1.5rem, 4vw, 2rem); margin: 52px 0 14px; }
+.article h2:first-child { margin-top: 0; }
+.article blockquote { margin: 0 0 18px; padding-left: 18px; border-left: 3px solid var(--accent); }
 footer.wrap { margin-top: clamp(72px, 10vw, 128px); padding-top: 24px; padding-bottom: 48px; border-top: 1px solid var(--rule); color: var(--muted); }
 footer p { margin: 0; max-width: none; }
 `;
@@ -293,8 +337,7 @@ function moreCards(more: NonNullable<LandingContent['more']>): string {
 }
 
 /** The whole page, as one HTML string. Render it once at startup and serve it. */
-export function renderLanding(c: LandingContent): string {
-  const pic = c.picture;
+function head(c: { title: string; description: string; theme: LandingContent['theme'] }): string {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -306,14 +349,37 @@ export function renderLanding(c: LandingContent): string {
 <meta property="og:description" content="${esc(c.description)}">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;700;800&display=swap" rel="stylesheet">
 <style>${css(c.theme)}</style>
-</head>
+</head>`;
+}
+
+function topBar(c: { name: string; icon: string; nav?: Link[]; topLink?: Link }): string {
+  const links = [...(c.nav ?? []), ...(c.topLink ? [c.topLink] : [])];
+  return `<header class="wrap top">
+  <a class="brand" href="/">${sized(c.icon, 30)}${esc(c.name)}</a>
+  ${links.length ? `<nav class="toplinks">${links.map((l) => `<a class="small" href="${esc(l.href)}"${/^https?:/.test(l.href) ? ' rel="noopener"' : ''}>${esc(l.label)}</a>`).join('')}</nav>` : ''}
+</header>`;
+}
+
+function closingBand(cl: { h: string; button: string; href: string }): string {
+  return `<div class="closingband">
+  <section class="wrap closing">
+    <h2>${esc(cl.h)}</h2>
+    <a class="button" href="${esc(cl.href)}">${esc(cl.button)}</a>
+  </section>
+</div>`;
+}
+
+const footerLinks = (links: Link[]) => `<footer class="wrap">
+  <p>${links.map((l) => `<a href="${esc(l.href)}">${esc(l.label)}</a>.`).join(' ')}</p>
+</footer>`;
+
+export function renderLanding(c: LandingContent): string {
+  const pic = c.picture;
+  return `${head(c)}
 <body>
 <main>
 <div class="heroband">
-<header class="wrap top">
-  <a class="brand" href="/">${sized(c.icon, 30)}${esc(c.name)}</a>
-  ${c.topLink ? `<a class="small" href="${esc(c.topLink.href)}" rel="noopener">${esc(c.topLink.label)}</a>` : ''}
-</header>
+${topBar(c)}
 <section class="wrap hero">
   <div class="hero-text">
     <h1>${esc(c.headline)}</h1>
@@ -344,25 +410,24 @@ export function renderLanding(c: LandingContent): string {
   </ol>
 </section>
 
-<section class="wrap section">
+${c.explain ? `<section class="wrap section explain">
+  <h2>${esc(c.explain.h)}</h2>
+  ${c.explain.p.map((p) => `<p>${esc(p)}</p>`).join('\n  ')}
+  ${c.explain.link ? `<p><a class="readmore" href="${esc(c.explain.link.href)}">${esc(c.explain.link.label)} →</a></p>` : ''}
+</section>
+
+` : ''}<section class="wrap section">
   <h2>${esc(c.worth.h)}</h2>
   <ul class="facts">
     ${c.worth.items.map((w) => `<li><strong>${esc(w.h)}</strong>${esc(w.p)}</li>`).join('\n    ')}
   </ul>
 </section>
 
-<div class="closingband">
-  <section class="wrap closing">
-    <h2>${esc(c.closing.h)}</h2>
-    <a class="button" href="${esc(c.closing.href)}">${esc(c.closing.button)}</a>
-  </section>
-</div>
+${closingBand(c.closing)}
 
 ${c.more ? moreCards(c.more) : ''}
 
-<footer class="wrap">
-  <p>${c.footer.map((l) => `<a href="${esc(l.href)}">${esc(l.label)}</a>.`).join(' ')}</p>
-</footer>
+${footerLinks(c.footer)}
 </main>
 <script>${pic.kind === 'claude' ? chatScript({ q: pic.q, a: pic.a }) : ''}${c.install ? tabsScript : ''}</script>
 </body>
@@ -372,4 +437,27 @@ ${c.more ? moreCards(c.more) : ''}
 /** A Response for GET /, cached for five minutes. */
 export function landingResponse(html: string): Response {
   return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=300' } });
+}
+
+/** A longer piece in the same look. Render it once at startup and serve it with landingResponse(). */
+export function renderArticle(a: ArticleContent): string {
+  return `${head(a)}
+<body>
+<main>
+<div class="heroband">
+${topBar(a)}
+<header class="wrap article-head">
+  <h1>${esc(a.headline)}</h1>
+  ${a.deck ? `<p class="deck">${esc(a.deck)}</p>` : ''}
+  ${a.byline ? `<p class="byline">${esc(a.byline)}</p>` : ''}
+</header>
+</div>
+<article class="wrap article">
+${a.body}
+</article>
+${a.closing ? closingBand(a.closing) : ''}
+${footerLinks(a.footer)}
+</main>
+</body>
+</html>`;
 }

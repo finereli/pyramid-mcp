@@ -7,6 +7,7 @@
  */
 import type { Env } from './index.js';
 import { landingResponse } from './landing.js';
+import { articleResponse, ARTICLE_PATH } from './article.js';
 import { RECALL_RECENCY, RECALL_SUMMARIES } from './mcp.js';
 import { splitStatements } from './dump.js';
 
@@ -37,6 +38,7 @@ export async function devHandler(request: Request, env: Env): Promise<Response> 
   }
 
   if (url.pathname === '/' && request.method === 'GET') return landingResponse();
+  if (url.pathname === ARTICLE_PATH && request.method === 'GET') return articleResponse();
 
   return new Response('pyramid-mcp (dev auth) — POST /mcp with x-user-id. See SPEC.md.', { status: 200 });
 }

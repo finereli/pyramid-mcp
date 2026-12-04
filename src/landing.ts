@@ -10,14 +10,14 @@ const REPO = 'https://github.com/finereli/pyramid-mcp';
 const pyramidIcon = '<svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 4 29 27H3Z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><path d="M9.6 16h12.8M6.3 21.8h19.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
-const CONTENT: LandingContent = {
+export const CONTENT: LandingContent = {
   name: 'Pyramid',
   icon: pyramidIcon,
   theme: { accent: '#9a5a00', accentDark: '#f0a845', band: '#fbf3e4', bandDark: '#1d1912' },
   title: 'Pyramid - Long-term encrypted memory for your personal AI agent',
-  description: "Long-term encrypted memory for your personal AI agent. Your agent starts every conversation already knowing the people in your life, the projects you're in the middle of and what you're working toward, so it can bring up what matters before you think to mention it.",
+  description: "Long-term encrypted memory for your personal AI agent. Add Pyramid so your agent can remember the people in your life, what you're working on now and what you've moved on from, months and years in.",
   headline: 'Long-term encrypted memory for your personal AI agent',
-  subhead: "Add Pyramid and your agent starts every conversation already knowing the people in your life, the projects you're in the middle of and what you're working toward, so it can bring up what matters before you think to mention it. It works with Claude, ChatGPT and any assistant that takes an MCP connector.",
+  subhead: "Add Pyramid so your agent can remember the people in your life, what you're working on now and what you've moved on from: this week in sharp detail, the months before as the story of how things changed. Months and years in, your agent can still keep up with you.",
   install: { label: 'Add Pyramid to', tabs: [
     { tab: 'Claude Code', how: 'Run this, then type /mcp and sign in with Google:', code: CLAUDE_CODE },
     { tab: 'Claude', how: 'Settings, Connectors, Add custom connector. Paste this and sign in with Google:', code: MCP },
@@ -29,34 +29,40 @@ const CONTENT: LandingContent = {
     connector: 'Pyramid',
     caption: 'An example of Claude using Pyramid, in a new conversation',
     q: 'Maya said yes to the trip!! Can you help me plan the first day?',
-    a: "That's great news. Last week you were worried she wouldn't get the time off. She's not a morning person, so maybe start slow: the market you wanted to see opens at ten, and that bakery near your rental is on the way.",
+    a: "That's great news. In June it looked like the trip was off for good. She's not a morning person, so maybe start slow: the market you wanted to see opens at ten, and that bakery near your rental is on the way.",
   },
-  before: { h: 'Every chat starts from zero', p: [
-    "You open a new chat to plan the first day in Lisbon. Before you can ask anything, you're explaining it all again: that you're going with your partner, Maya, that she's not a morning person, which market you wanted to see.",
-    "You told ChatGPT half of this yesterday, and Claude the other half last month. All your assistant's built-in memory has is a note that you once asked about sourdough.",
+  before: { h: 'Good for a month, then out of date', p: [
+    "In March you told your assistant you were planning Lisbon with Maya for April. Then she started a new job with no time off, and in June you said the trip was off.",
+    "Now Maya says yes after all, and your assistant's memory has both down as true: a trip in April, and no trip. You spend the first few minutes sorting out which one is current.",
   ] },
-  after: { h: 'Pick up where you left off', p: [
-    "You type \u201cMaya said yes to the trip!\u201d Your assistant already knows who Maya is, that she's not a morning person, and which market you wanted to see.",
-    "It knows how the last few months went, too: her new job took over the spring, the two of you kept putting the trip off, and last week you weren't sure she'd get the time off at all. So it answers like someone who was there the whole time.",
+  after: { h: "What's current, and how it got there", p: [
+    "You type \u201cMaya said yes to the trip!\u201d Your assistant knows the trip was meant for April, that you called it off in June when she started her new job, and that last week you weren't sure she'd get the time off at all.",
+    "The April dates are history now. So your assistant starts from where things stand today, and still remembers older details, like Maya not being a morning person.",
   ] },
   bridge: { h: 'Set it up once, then just talk', steps: [
     { h: 'Add Pyramid to your assistant', p: 'Add this address as a connector (an MCP server) and sign in with Google.',
       extra: `<div class="cmd"><code>${esc(MCP)}</code></div><p class="muted alt">In Claude Code, run <code>${esc(CLAUDE_CODE)}</code>, then type <code>/mcp</code>.</p>` },
-    { h: 'Talk the way you always do', p: "Your assistant writes down what matters in its own words. Recent notes stay word for word, and older ones get folded into summaries of how things went. The summaries are always loaded, so your assistant knows the gist without looking anything up, the way you do. When the details matter, it thinks back and finds the exact notes." },
-    { h: 'Tell it when it gets something wrong', p: "The correction gets written down like anything else, and what you say more than once counts for more in the summaries. So a mistake you've corrected doesn't keep coming back, and the things you keep returning to stick." },
+    { h: 'Talk the way you always do', p: "Your assistant writes down what matters as you talk. Recent notes stay word for word, and older ones get folded into summaries of how things went, then into summaries of those. The summaries are always loaded, so your assistant has the gist in mind without looking anything up, the way you do. For an exact detail, like a link from the spring, your assistant can look through the notes the way you'd check a notebook." },
+    { h: "Correct your assistant when something's wrong", p: "The correction gets written down like anything else, and what you say more than once counts for more in the summaries. So you shouldn't have to fix the same mistake over and over." },
   ] },
+  explain: { h: 'Memory works differently from a database', p: [
+    "Most AI memory systems work like databases. Your assistant saves facts as you talk, then searches them when something seems relevant. That's great for finding the name of a restaurant, and for the first few weeks it's all you need.",
+    "Then your life changes. You switch jobs, drop a project or change your mind. In a database, the old facts and the new ones have the same weight, so after a month or two your assistant starts bringing up things that stopped being true, and missing what matters now.",
+    "Your own memory works the other way around. You know what's current, you remember how it got that way, and the details that stopped mattering fade. With Pyramid, your assistant can remember this week word for word and the months before as the story of how things changed, and can still look up the exact note when a detail matters.",
+  ], link: { label: 'The five layers of AI memory', href: '/five-layers' } },
   worth: { h: 'Worth knowing', items: [
     { h: 'Encrypted', p: 'Your memory is encrypted at rest with a key of your own.' },
     { h: 'Yours to take with you', p: "Ask your assistant for an export and you'll get a one-use link to a full copy." },
     { h: 'One memory for all your assistants', p: 'Claude in the morning and ChatGPT at night share one memory of you, and each keeps its own personality.' },
-    { h: "Doesn't get worse with time", p: 'What your assistant reads at the start of a conversation stays about the same size as your memory grows, a year in or five.' },
+    { h: "Doesn't get worse with time", p: 'What your assistant reads at the start of a conversation stays about the same size as your memory grows, months in or years.' },
     { h: 'Open source', p: "Use the hosted copy or run your own on Cloudflare. There's no API key to bring." },
     { h: 'Made for assistants you talk to', p: "It's not for unattended bots doing code review or bug fixes. I've been building it for years, through dozens of versions, and a handful of people use it every day." },
   ] },
-  closing: { h: 'Your next conversation can start where the last one ended.', button: 'Add it to your assistant', href: '#install' },
+  closing: { h: 'Months and years from now, your assistant can still keep up with you.', button: 'Add it to your assistant', href: '#install' },
   more: { h: 'One more thing', p: 'Pyramid works really well with this too.', products: [
-    { name: 'WhatsApp MCP', why: 'When your assistant reads your chats, it learns who the people in them are. With Pyramid, it still knows them in the next conversation.' },
+    { name: 'WhatsApp MCP', why: 'Your assistant can read your chats to learn who the people in them are. With Pyramid, your assistant can still remember them in the next conversation.' },
   ] },
+  nav: [{ label: 'Five layers of memory', href: '/five-layers' }],
   topLink: { label: 'GitHub', href: REPO },
   footer: [{ label: 'Source on GitHub', href: REPO }, { label: 'Run your own', href: `${REPO}/blob/main/SETUP.md` }],
 };
