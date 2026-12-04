@@ -1,4 +1,4 @@
-// pwa-kit: landing/functions/page.ts v5
+// pwa-kit: landing/functions/page.ts v12
 /**
  * page.ts - the landing page shared by the Fleet (Pyramid, WhatsApp MCP, Mesh, Slow Reader...).
  *
@@ -15,7 +15,7 @@
  * renderArticle() puts a longer piece (an opinion article linked from the page) in the same
  * look: the same top bar, type and accent, one readable column, and a close back to the start.
  */
-import { FLEET, claudeMark, openaiMark, type FleetProduct } from './fleet.js';
+import { FLEET, claudeMark, githubMark, grokMark, openaiMark, type FleetProduct } from './fleet.js';
 
 export interface InstallTab { tab: string; how: string; code: string }
 export interface Link { label: string; href: string }
@@ -35,7 +35,14 @@ export interface LandingContent {
   headline: string;
   /** One paragraph, or several (a short second line such as what it works with). */
   subhead: string | string[];
-  /** The first step, as tabs (the first tab is the default). Logos for Claude, Claude Code and ChatGPT are added by name. */
+  /** A button under the subhead, for a product whose first step is a page of its own (WhatsApp MCP:
+   *  sign in and link the phone), with an optional small line beside it. */
+  action?: { label: string; href: string; note?: string; /** trusted SVG before the label (the kit's whatsappMark, say) */ icon?: string; /** a quieter second button beside it; GitHub gets its logo */ second?: Link };
+  /** Trusted HTML above the action, for a state worth saying first (full, with a waitlist form). */
+  notice?: string;
+  /** Trusted HTML for <head>: the app's icons, social card, extra CSS. */
+  head?: string;
+  /** The first step, as tabs (the first tab is the default). Logos for Claude, Claude Code, ChatGPT and Grok are added by name. */
   install?: { label: string; tabs: InstallTab[] };
   /** The hero picture: a chat in Claude, or the app's own trusted HTML. */
   picture:
@@ -81,7 +88,7 @@ export interface ArticleContent {
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 const sized = (svg: string, n: number) => svg.replace(/width="[^"]*"/, `width="${n}"`).replace(/height="[^"]*"/, `height="${n}"`);
 
-const TAB_MARKS: Record<string, string> = { 'Claude Code': claudeMark(15), Claude: claudeMark(15), ChatGPT: openaiMark(15) };
+const TAB_MARKS: Record<string, string> = { 'Claude Code': claudeMark(15), Claude: claudeMark(15), ChatGPT: openaiMark(15), Grok: grokMark(15) };
 const sendIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
 const arrowIcon = '<svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
 
@@ -120,16 +127,25 @@ h3 { font: 700 1.15rem/1.3 ${F}; margin: 0 0 6px; }
 .button:hover { filter: brightness(1.07); }
 
 .heroband { background: var(--band); }
-.top { display: flex; align-items: center; justify-content: space-between; padding-top: 18px; }
+.top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; padding-top: 18px; }
 .brand { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; font: 800 1.15rem/1 ${F}; }
 .brand svg { display: block; color: var(--accent); }
-.toplinks { display: flex; gap: 18px; }
+.toplinks { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; }
 .top a.small { text-decoration: none; color: var(--muted); }
+.top a.gh { display: inline-flex; align-items: center; gap: 6px; }
+@media (max-width: 560px) { .top a.gh span { display: none; } .toplinks { gap: 8px 16px; } }
 .top a.small:hover { color: var(--ink); }
 .hero { display: grid; gap: 18px; padding-top: 20px; padding-bottom: 40px; grid-template-areas: "text" "install" "picture"; }
 .hero-text { grid-area: text; } .picture { grid-area: picture; margin: 0; } .install { grid-area: install; }
 .lede { font-size: 1.05rem; line-height: 1.5; margin: 0; }
 .lede + .lede { margin-top: 12px; }
+.action { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin-top: 26px; }
+.action .small { margin: 0; color: var(--muted); flex-basis: 100%; }
+.button.ghost { display: inline-flex; align-items: center; gap: 9px; background: none; color: var(--ink); box-shadow: inset 0 0 0 2px var(--ink); }
+.button.ghost:hover { filter: none; background: var(--card); }
+.button.ghost .mark { margin: -3px 0; }
+.button.withicon { display: inline-flex; align-items: center; gap: 9px; } .button.withicon .mark { margin: -3px 0; }
+.notice { margin-top: 22px; }
 @media (min-width: 940px) {
   .hero { grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr); grid-template-areas: "text picture" "install picture"; column-gap: 64px; row-gap: 28px; align-items: end; padding-top: 64px; padding-bottom: 80px; }
   .install { align-self: start; }
@@ -142,10 +158,10 @@ h3 { font: 700 1.15rem/1.3 ${F}; margin: 0 0 6px; }
 .tab { display: inline-flex; align-items: center; gap: 5px; font: 700 14px/1 ${F}; padding: 8px 10px; border-radius: 999px; border: 1px solid transparent; background: none; color: var(--muted); cursor: pointer; }
 .tab[aria-selected="true"] { background: var(--band); border-color: var(--rule); color: var(--ink); }
 .tab .mark:not(.claude) { color: var(--ink); }
-@media (max-width: 480px) { .install .tabs { flex-wrap: nowrap; gap: 0; } .install .tab { padding: 8px 6px; font-size: 13px; gap: 4px; white-space: nowrap; } .install .tab .mark { width: 13px; height: 13px; } }
+@media (max-width: 480px) { .install .tabs { flex-wrap: nowrap; gap: 0; overflow-x: auto; scrollbar-width: none; } .install .tabs::-webkit-scrollbar { display: none; } .install .copyrow code { font-size: 11.5px; padding: 10px 9px; } .install .tab { padding: 8px 6px; font-size: 13px; gap: 4px; white-space: nowrap; } .install .tab .mark { width: 13px; height: 13px; } }
 .panel p { font-size: 15px; line-height: 1.45; color: var(--muted); margin: 0 0 10px; max-width: none; }
 .copyrow { display: flex; gap: 8px; align-items: stretch; }
-.copyrow code { flex: 1; display: block; padding: 10px 11px; border-radius: 10px; font-size: 12.5px; white-space: normal; overflow-x: auto; }
+.copyrow code { flex: 1; display: block; padding: 10px 11px; border-radius: 10px; font-size: 12.5px; white-space: normal; overflow-wrap: anywhere; }
 @media (min-width: 940px) { .copyrow code { font-size: 14px; padding: 11px 12px; } }
 .copy { flex: none; font: 700 14px/1 ${F}; padding: 0 12px; border-radius: 10px; border: 0; background: var(--accent); color: var(--accent-ink); cursor: pointer; }
 
@@ -160,7 +176,7 @@ h3 { font: 700 1.15rem/1.3 ${F}; margin: 0 0 6px; }
 .titlebar i:nth-child(2) { background: #febc2e; } .titlebar i:nth-child(3) { background: #28c840; }
 .titlebar b { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; margin-right: 47px; font: 600 0.82rem/1 ui-sans-serif, system-ui, sans-serif; }
 .mark.claude { color: #d97757; flex: none; }
-.thread { flex: 1; min-height: 0; padding: 14px 14px 6px; display: flex; flex-direction: column; gap: 10px; overflow: hidden; font-size: 15.5px; line-height: 1.45; }
+.thread { flex: 1; min-height: 0; padding: 14px 14px 6px; display: flex; flex-direction: column; gap: 10px; overflow: hidden; scroll-behavior: smooth; font-size: 15.5px; line-height: 1.45; }
 @media (min-width: 940px) { .thread { font-size: 16.5px; padding: 20px 20px 10px; gap: 14px; } }
 .empty { margin: auto; text-align: center; display: grid; justify-items: center; gap: 12px; transition: opacity .4s; }
 .empty b { font: 400 1.05rem/1.3 Georgia, 'Times New Roman', serif; }
@@ -174,9 +190,9 @@ h3 { font: 700 1.15rem/1.3 ${F}; margin: 0 0 6px; }
 .thinking { padding: 6px 0; } .thinking .mark { animation: pulse 1.1s ease-in-out infinite; }
 .composer { display: flex; padding: 4px 12px 12px; }
 .box { flex: 1; border: 1px solid var(--cl-line); border-radius: 18px; background: light-dark(#ffffff, #30302e); padding: 10px 10px 8px 14px; box-shadow: 0 2px 8px -4px rgba(0,0,0,.12); }
-.field { height: 26px; display: flex; align-items: center; font-size: 0.93rem; white-space: nowrap; overflow: hidden; }
+.field { min-height: 26px; padding-top: 3px; font-size: 0.93rem; line-height: 1.4; overflow-wrap: anywhere; }
 .field .ph { color: var(--muted); } .field.has .ph { display: none; }
-.caret { width: 2px; height: 1.15em; margin-left: 1px; background: var(--cl-ink); animation: blink 1s steps(2, start) infinite; visibility: hidden; }
+.caret { display: inline-block; vertical-align: text-bottom; width: 2px; height: 1.15em; margin-left: 1px; background: var(--cl-ink); animation: blink 1s steps(2, start) infinite; visibility: hidden; }
 .field.live .caret { visibility: visible; }
 .boxrow { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
 .plus { width: 28px; height: 28px; display: grid; place-items: center; border: 1px solid var(--cl-line); border-radius: 8px; color: var(--muted); font-size: 18px; line-height: 1; }
@@ -223,7 +239,7 @@ h3 { font: 700 1.15rem/1.3 ${F}; margin: 0 0 6px; }
 .pair:hover { border-color: var(--pc); }
 .pname { font: 700 15px/1 ${F}; color: var(--pc); }
 .pair strong { font: 800 clamp(1.5rem, 4vw, 2rem)/1.1 ${F}; letter-spacing: -0.02em; }
-.pair .why { font-size: 16px; }
+.pair .why { font-size: 17px; }
 .go { font-weight: 700; color: var(--pc); }
 .readmore { font-weight: 700; color: var(--accent); text-decoration: none; }
 .readmore:hover { text-decoration: underline; }
@@ -292,15 +308,15 @@ function chatScript(scene: { q: string; a: string }): string {
     send.className = 'send on press'; await pause(150);
     typed.textContent = ''; field.className = 'field'; send.className = 'send';
     empty.className = 'empty gone'; await pause(400); thread.removeChild(empty);
-    thread.appendChild(el('msg me', esc(s.q)));
+    thread.appendChild(el('msg me', esc(s.q))); thread.scrollTop = thread.scrollHeight;
     await pause(650);
     var ai = el('msg ai'), thinking = el('thinking', MARK), ans = el('answer');
-    ai.appendChild(thinking); ai.appendChild(ans); thread.appendChild(ai);
+    ai.appendChild(thinking); ai.appendChild(ans); thread.appendChild(ai); thread.scrollTop = thread.scrollHeight;
     await pause(1300);
-    ai.removeChild(thinking); ai.insertAdjacentHTML('beforeend', MARK);
+    ai.removeChild(thinking); ai.insertAdjacentHTML('beforeend', MARK); thread.scrollTop = thread.scrollHeight;
     var words = s.a.split(' ');
     for (var j = 0; j < words.length; j++) {
-      var w = document.createElement('span'); w.className = 'w'; w.textContent = (j ? ' ' : '') + words[j]; ans.appendChild(w);
+      var w = document.createElement('span'); w.className = 'w'; w.textContent = (j ? ' ' : '') + words[j]; ans.appendChild(w); thread.scrollTop = thread.scrollHeight;
       await pause(55 + Math.random() * 45);
     }
   })(SCENE);
@@ -325,9 +341,11 @@ const tabsScript = `
 
 function moreCards(more: NonNullable<LandingContent['more']>): string {
   const cards = more.products.map(({ name, why }) => {
+    // The card shows the headline and why the two go together; the product's subhead stays in
+    // FLEET (an experiment: the subhead repeated what the headline and the line below it say).
     const p: FleetProduct | undefined = FLEET.find((f) => f.name === name);
     if (!p) throw new Error(`landing: no Fleet product called ${name}`);
-    return `<a class="pair" href="${p.url}" style="--pc: light-dark(${p.accent}, ${p.accentDark})"><span class="pname">${esc(p.name)}</span><strong>${esc(p.headline)}</strong><span>${esc(p.subhead)}</span><span class="muted why">${esc(why)}</span><span class="go">${esc(p.url.replace('https://', ''))} →</span></a>`;
+    return `<a class="pair" href="${p.url}" style="--pc: light-dark(${p.accent}, ${p.accentDark})"><span class="pname">${esc(p.name)}</span><strong>${esc(p.headline)}</strong><span class="why">${esc(why)}</span><span class="go">${esc(p.url.replace('https://', ''))} →</span></a>`;
   });
   return `<section class="wrap section more" aria-labelledby="more-h">
   <h2 id="more-h">${esc(more.h)}</h2>
@@ -339,7 +357,7 @@ function moreCards(more: NonNullable<LandingContent['more']>): string {
 }
 
 /** The whole page, as one HTML string. Render it once at startup and serve it. */
-function head(c: { title: string; description: string; theme: LandingContent['theme'] }): string {
+function head(c: { title: string; description: string; theme: LandingContent['theme']; head?: string }): string {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -350,7 +368,7 @@ function head(c: { title: string; description: string; theme: LandingContent['th
 <meta property="og:title" content="${esc(c.title)}">
 <meta property="og:description" content="${esc(c.description)}">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;700;800&display=swap" rel="stylesheet">
-<style>${css(c.theme)}</style>
+<style>${css(c.theme)}</style>${c.head ?? ''}
 </head>`;
 }
 
@@ -358,7 +376,11 @@ function topBar(c: { name: string; icon: string; nav?: Link[]; topLink?: Link })
   const links = [...(c.nav ?? []), ...(c.topLink ? [c.topLink] : [])];
   return `<header class="wrap top">
   <a class="brand" href="/">${sized(c.icon, 30)}${esc(c.name)}</a>
-  ${links.length ? `<nav class="toplinks">${links.map((l) => `<a class="small" href="${esc(l.href)}"${/^https?:/.test(l.href) ? ' rel="noopener"' : ''}>${esc(l.label)}</a>`).join('')}</nav>` : ''}
+  ${links.length ? `<nav class="toplinks">${links.map((l) => {
+    // GitHub gets its mark, and on a phone only the mark, so the other links fit beside the name.
+    const gh = l.label === 'GitHub';
+    return `<a class="small${gh ? ' gh' : ''}" href="${esc(l.href)}"${/^https?:/.test(l.href) ? ' rel="noopener"' : ''}${gh ? ' aria-label="GitHub"' : ''}>${gh ? `${githubMark(18)}<span>GitHub</span>` : esc(l.label)}</a>`;
+  }).join('')}</nav>` : ''}
 </header>`;
 }
 
@@ -386,6 +408,8 @@ ${topBar(c)}
   <div class="hero-text">
     <h1>${esc(c.headline)}</h1>
     ${(Array.isArray(c.subhead) ? c.subhead : [c.subhead]).map((p) => `<p class="lede">${esc(p)}</p>`).join('')}
+    ${c.notice ? `<div class="notice">${c.notice}</div>` : ''}
+    ${c.action ? `<div class="action"><a class="button${c.action.icon ? ' withicon' : ''}" href="${esc(c.action.href)}">${c.action.icon ?? ''}${esc(c.action.label)}</a>${c.action.second ? `<a class="button ghost" href="${esc(c.action.second.href)}" rel="noopener">${c.action.second.label === 'GitHub' ? githubMark(20) : ''}${esc(c.action.second.label)}</a>` : ''}${c.action.note ? `<p class="small">${esc(c.action.note)}</p>` : ''}</div>` : ''}
   </div>
   ${pic.kind === 'claude' ? claudeWindow(c, pic) : `<figure class="picture" aria-label="${esc(pic.caption)}">${pic.html}</figure>`}
   ${c.install ? `<div class="install" id="install">

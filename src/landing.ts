@@ -22,10 +22,10 @@ export const CONTENT: LandingContent = {
     'Works with Claude, ChatGPT, Grok and any other assistant that supports MCP.',
   ],
   install: { label: 'Add Pyramid to', tabs: [
+    { tab: 'Claude', how: 'Go to Settings, Connectors, Add custom connector. Paste this and sign in with Google:', code: MCP },
+    { tab: 'ChatGPT', how: 'Go to Settings, Connectors, and add a custom MCP server (you may need to turn on developer mode). Paste this and sign in with Google:', code: MCP },
+    { tab: 'Grok', how: 'Add this as a custom connector (a remote MCP server) and sign in with Google:', code: MCP },
     { tab: 'Claude Code', how: 'Run this, then type /mcp and sign in with Google:', code: CLAUDE_CODE },
-    { tab: 'Claude', how: 'Settings, Connectors, Add custom connector. Paste this and sign in with Google:', code: MCP },
-    { tab: 'ChatGPT', how: 'Settings, Connectors, add a custom MCP server (it may need developer mode). Paste this and sign in with Google:', code: MCP },
-    { tab: 'Other', how: 'Add this as a remote MCP server or connector, then sign in with Google:', code: MCP },
   ] },
   picture: {
     kind: 'claude',
@@ -43,7 +43,7 @@ export const CONTENT: LandingContent = {
     "Your assistant knows how the last few months went, too: Maya started a new job in the spring, the two of you kept putting the trip off, and last week you weren't sure she'd get the time off at all. So the answer starts from where things stand today.",
   ] },
   bridge: { h: 'Set it up once, then just talk', steps: [
-    { h: 'Add Pyramid to your assistant', p: 'Add this address as a connector (an MCP server) and sign in with Google.',
+    { h: 'Add Pyramid to your assistant', p: 'In Claude, ChatGPT or Grok, add this address as a connector and sign in with Google.',
       extra: `<div class="cmd"><code>${esc(MCP)}</code></div><p class="muted alt">In Claude Code, run <code>${esc(CLAUDE_CODE)}</code>, then type <code>/mcp</code>.</p>` },
     { h: 'Talk the way you always do', p: "Your assistant writes down what matters as you talk. Recent notes stay word for word, and older ones get folded into summaries of how things went, then into summaries of those. The summaries are always loaded, so your assistant has the gist in mind without looking anything up, the way you do. For an exact detail, like a link from the spring, your assistant can look through the notes the way you'd check a notebook." },
     { h: "Correct your assistant when something's wrong", p: "The correction gets written down like anything else, and what you say more than once counts for more in the summaries. So you shouldn't have to fix the same mistake over and over." },
