@@ -15,9 +15,12 @@ export const CONTENT: LandingContent = {
   icon: pyramidIcon,
   theme: { accent: '#9a5a00', accentDark: '#f0a845', band: '#fbf3e4', bandDark: '#1d1912' },
   title: 'Pyramid - Long-term encrypted memory for your personal AI agent',
-  description: "Long-term encrypted memory for your personal AI agent. Add Pyramid so your agent can remember the people in your life, what you're working on now and what you've moved on from, months and years in.",
+  description: "Long-term encrypted memory for your personal AI agent. With Pyramid, your agent can start every conversation already familiar with the people in your life, the projects you're working on and what you're working toward.",
   headline: 'Long-term encrypted memory for your personal AI agent',
-  subhead: "Add Pyramid so your agent can remember the people in your life, what you're working on now and what you've moved on from: this week in sharp detail, the months before as the story of how things changed. Months and years in, your agent can still keep up with you.",
+  subhead: [
+    "With Pyramid, your agent can start every conversation already familiar with the people in your life, the projects you're working on and what you're working toward, and can bring up what matters before you think to mention it.",
+    'Works with Claude, ChatGPT, Grok and any other assistant that supports MCP.',
+  ],
   install: { label: 'Add Pyramid to', tabs: [
     { tab: 'Claude Code', how: 'Run this, then type /mcp and sign in with Google:', code: CLAUDE_CODE },
     { tab: 'Claude', how: 'Settings, Connectors, Add custom connector. Paste this and sign in with Google:', code: MCP },

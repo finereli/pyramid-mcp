@@ -33,7 +33,8 @@ export interface LandingContent {
   title: string;
   description: string;
   headline: string;
-  subhead: string;
+  /** One paragraph, or several (a short second line such as what it works with). */
+  subhead: string | string[];
   /** The first step, as tabs (the first tab is the default). Logos for Claude, Claude Code and ChatGPT are added by name. */
   install?: { label: string; tabs: InstallTab[] };
   /** The hero picture: a chat in Claude, or the app's own trusted HTML. */
@@ -128,6 +129,7 @@ h3 { font: 700 1.15rem/1.3 ${F}; margin: 0 0 6px; }
 .hero { display: grid; gap: 18px; padding-top: 20px; padding-bottom: 40px; grid-template-areas: "text" "install" "picture"; }
 .hero-text { grid-area: text; } .picture { grid-area: picture; margin: 0; } .install { grid-area: install; }
 .lede { font-size: 1.05rem; line-height: 1.5; margin: 0; }
+.lede + .lede { margin-top: 12px; }
 @media (min-width: 940px) {
   .hero { grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr); grid-template-areas: "text picture" "install picture"; column-gap: 64px; row-gap: 28px; align-items: end; padding-top: 64px; padding-bottom: 80px; }
   .install { align-self: start; }
@@ -383,7 +385,7 @@ ${topBar(c)}
 <section class="wrap hero">
   <div class="hero-text">
     <h1>${esc(c.headline)}</h1>
-    <p class="lede">${esc(c.subhead)}</p>
+    ${(Array.isArray(c.subhead) ? c.subhead : [c.subhead]).map((p) => `<p class="lede">${esc(p)}</p>`).join('')}
   </div>
   ${pic.kind === 'claude' ? claudeWindow(c, pic) : `<figure class="picture" aria-label="${esc(pic.caption)}">${pic.html}</figure>`}
   ${c.install ? `<div class="install" id="install">

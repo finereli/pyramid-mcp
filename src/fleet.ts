@@ -13,7 +13,7 @@ export interface FleetProduct {
   url: string;
   accent: string;
   accentDark: string;
-  /** The headline and subhead from the product's own landing page, word for word. */
+  /** The headline and subhead (its first paragraph) from the product's own landing page, word for word. */
   headline: string;
   subhead: string;
 }
@@ -25,7 +25,7 @@ export const FLEET: readonly FleetProduct[] = [
     accent: '#9a5a00',
     accentDark: '#f0a845',
     headline: 'Long-term encrypted memory for your personal AI agent',
-    subhead: "Add Pyramid so your agent can remember the people in your life, what you're working on now and what you've moved on from: this week in sharp detail, the months before as the story of how things changed. Months and years in, your agent can still keep up with you.",
+    subhead: "With Pyramid, your agent can start every conversation already familiar with the people in your life, the projects you're working on and what you're working toward, and can bring up what matters before you think to mention it.",
   },
   {
     name: 'WhatsApp MCP',
