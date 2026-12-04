@@ -14,9 +14,9 @@ export const CONTENT: LandingContent = {
   name: 'Pyramid',
   icon: pyramidIcon,
   theme: { accent: '#9a5a00', accentDark: '#f0a845', band: '#fbf3e4', bandDark: '#1d1912' },
-  title: 'Pyramid - Long-term encrypted memory for your personal AI agent',
-  description: "Long-term encrypted memory for your personal AI agent. With Pyramid, your agent can start every conversation already familiar with the people in your life, the projects you're working on and what you're working toward.",
-  headline: 'Long-term encrypted memory for your personal AI agent',
+  title: 'Pyramid - Long-term encrypted memory for personal AI agents',
+  description: "Long-term encrypted memory for personal AI agents. With Pyramid, your agent can start every conversation already familiar with the people in your life, the projects you're working on and what you're working toward.",
+  headline: 'Long-term encrypted memory for personal AI agents',
   subhead: [
     "With Pyramid, your agent can start every conversation already familiar with the people in your life, the projects you're working on and what you're working toward, and can bring up what matters before you think to mention it.",
     'Works with Claude, ChatGPT, Grok and any other assistant that supports MCP.',

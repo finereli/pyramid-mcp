@@ -1,4 +1,4 @@
-// pwa-kit: landing/functions/fleet.ts v2
+// pwa-kit: landing/functions/fleet.ts v3
 /**
  * fleet.ts - the Fleet's products, as each one's own landing page states them, for the
  * "one more thing" cards on the others. One list, so changing a product's headline here and
@@ -24,7 +24,7 @@ export const FLEET: readonly FleetProduct[] = [
     url: 'https://pyramid.finereli.com',
     accent: '#9a5a00',
     accentDark: '#f0a845',
-    headline: 'Long-term encrypted memory for your personal AI agent',
+    headline: 'Long-term encrypted memory for personal AI agents',
     subhead: "With Pyramid, your agent can start every conversation already familiar with the people in your life, the projects you're working on and what you're working toward, and can bring up what matters before you think to mention it.",
   },
   {
