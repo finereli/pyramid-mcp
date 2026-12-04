@@ -31,9 +31,9 @@ export const CONTENT: LandingContent = {
     q: 'Maya said yes to the trip!! Can you help me plan the first day?',
     a: "That's great news. In June it looked like the trip was off for good. She's not a morning person, so maybe start slow: the market you wanted to see opens at ten, and that bakery near your rental is on the way.",
   },
-  before: { h: 'Good for a month, then out of date', p: [
-    "In March you told your assistant you were planning Lisbon with Maya for April. Then she started a new job with no time off, and in June you said the trip was off.",
-    "Now Maya says yes after all, and your assistant's memory has both down as true: a trip in April, and no trip. You spend the first few minutes sorting out which one is current.",
+  before: { h: 'Every chat starts from zero', p: [
+    "You open a new chat to plan the first day in Lisbon. Before you can ask anything, you're explaining it all again: that you're going with your partner, Maya, that she's not a morning person, which market you wanted to see.",
+    "You told ChatGPT half of this yesterday, and Claude the other half last month. All your assistant's built-in memory has is a note that you once asked about sourdough.",
   ] },
   after: { h: "What's current, and how it got there", p: [
     "You type \u201cMaya said yes to the trip!\u201d Your assistant knows the trip was meant for April, that you called it off in June when she started her new job, and that last week you weren't sure she'd get the time off at all.",
