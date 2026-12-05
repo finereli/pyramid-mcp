@@ -1,4 +1,4 @@
-// pwa-kit: landing/functions/page.ts v12
+// pwa-kit: landing/functions/page.ts v13
 /**
  * page.ts - the landing page shared by the Fleet (Pyramid, WhatsApp MCP, Mesh, Slow Reader...).
  *
@@ -86,6 +86,8 @@ export interface ArticleContent {
 }
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+/** Escaped, with break opportunities after slashes, so an address wraps at a slash, not mid-word. */
+const breakable = (s: string) => esc(s).replace(/\/(?=[^/])/g, '/<wbr>');
 const sized = (svg: string, n: number) => svg.replace(/width="[^"]*"/, `width="${n}"`).replace(/height="[^"]*"/, `height="${n}"`);
 
 const TAB_MARKS: Record<string, string> = { 'Claude Code': claudeMark(15), Claude: claudeMark(15), ChatGPT: openaiMark(15), Grok: grokMark(15) };
@@ -157,7 +159,7 @@ h3 { font: 700 1.15rem/1.3 ${F}; margin: 0 0 6px; }
 .tabs { display: flex; flex-wrap: wrap; gap: 2px; margin: 0 0 8px; }
 .tab { display: inline-flex; align-items: center; gap: 5px; font: 700 14px/1 ${F}; padding: 8px 10px; border-radius: 999px; border: 1px solid transparent; background: none; color: var(--muted); cursor: pointer; }
 .tab[aria-selected="true"] { background: var(--band); border-color: var(--rule); color: var(--ink); }
-.tab .mark:not(.claude) { color: var(--ink); }
+.tab .mark { flex: none; } .tab .mark:not(.claude) { color: var(--ink); }
 @media (max-width: 480px) { .install .tabs { flex-wrap: nowrap; gap: 0; overflow-x: auto; scrollbar-width: none; } .install .tabs::-webkit-scrollbar { display: none; } .install .copyrow code { font-size: 11.5px; padding: 10px 9px; } .install .tab { padding: 8px 6px; font-size: 13px; gap: 4px; white-space: nowrap; } .install .tab .mark { width: 13px; height: 13px; } }
 .panel p { font-size: 15px; line-height: 1.45; color: var(--muted); margin: 0 0 10px; max-width: none; }
 .copyrow { display: flex; gap: 8px; align-items: stretch; }
@@ -416,7 +418,7 @@ ${topBar(c)}
     <div class="tabs" role="tablist" aria-label="${esc(c.install.label)}">
       ${c.install.tabs.map((t, i) => `<button class="tab" role="tab" id="tab${i}" aria-controls="panel${i}" aria-selected="${i === 0}" type="button">${TAB_MARKS[t.tab] ?? ''}${esc(t.tab)}</button>`).join('')}
     </div>
-    ${c.install.tabs.map((t, i) => `<div class="panel" role="tabpanel" id="panel${i}" aria-labelledby="tab${i}"${i ? ' hidden' : ''}><p>${esc(t.how)}</p><div class="copyrow"><code>${esc(t.code)}</code><button class="copy" type="button" data-copy="${esc(t.code)}">Copy</button></div></div>`).join('\n    ')}
+    ${c.install.tabs.map((t, i) => `<div class="panel" role="tabpanel" id="panel${i}" aria-labelledby="tab${i}"${i ? ' hidden' : ''}><p>${esc(t.how)}</p><div class="copyrow"><code>${breakable(t.code)}</code><button class="copy" type="button" data-copy="${esc(t.code)}">Copy</button></div></div>`).join('\n    ')}
   </div>` : ''}
 </section>
 </div>
