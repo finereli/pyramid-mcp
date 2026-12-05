@@ -6,14 +6,11 @@
  * a signup is a day. Counting never fails the request that triggered it.
  */
 import { DurableObject } from 'cloudflare:workers';
-import { EmailMessage } from 'cloudflare:email';
+import { notify, isMilestone, type NotifyEnv } from './notify.js';
 
 /** What counting needs from the Worker's env (index.ts and memory-do.ts both carry it). */
-export interface StatsEnv {
+export interface StatsEnv extends NotifyEnv {
   STATS_DO?: DurableObjectNamespace<StatsDO>;
-  ALERT_EMAIL?: SendEmail;
-  ALERT_TO?: string;
-  ALERT_FROM?: string;
 }
 
 export const SIGNUP_EMAIL_EVERY = 10;
@@ -48,9 +45,9 @@ export class StatsDO extends DurableObject<StatsEnv> {
   async signup(): Promise<number> {
     this.ctx.storage.sql.exec(`INSERT INTO signups VALUES (?, 1) ON CONFLICT DO UPDATE SET n = n + 1`, day());
     const total = this.ctx.storage.sql.exec<{ t: number }>(`SELECT COALESCE(SUM(n), 0) AS t FROM signups`).one().t;
-    if (total % SIGNUP_EMAIL_EVERY === 0) {
+    if (isMilestone(total, SIGNUP_EMAIL_EVERY)) {
       const week = this.summary(7);
-      await notify(this.env, `pyramid-mcp: ${total} signups`,
+      await notify(this.env, 'Pyramid', `pyramid-mcp: ${total} signups`,
         `${total} people have signed up for Pyramid so far, ${week.signups} of them in the last 7 days.\n\n` +
         `Landing page visits in the last 7 days: ${week.visits.landing}, and ${week.visits.article} to the five layers article.\n` +
         `Where visitors came from: ${week.sources.map((s) => `${s.source} ${s.n}`).join(', ') || 'nowhere yet'}.`);
@@ -93,29 +90,3 @@ export async function countSignup(env: StatsEnv): Promise<void> {
 }
 
 export const trafficSummary = (env: StatsEnv, days: number) => stats(env).summary(days);
-
-/**
- * Email the operator, through Cloudflare Email Routing's send_email binding (which only sends
- * to addresses verified in the account). Only counts go in a message. True if handed over.
- */
-async function notify(env: StatsEnv, title: string, message: string): Promise<boolean> {
-  if (!env.ALERT_EMAIL || !env.ALERT_FROM || !env.ALERT_TO) return false;
-  try {
-    const raw = [
-      `From: Pyramid <${env.ALERT_FROM}>`,
-      `To: <${env.ALERT_TO}>`,
-      `Subject: ${title.replace(/[\r\n]+/g, ' ')}`,
-      `Message-ID: <${crypto.randomUUID()}@${env.ALERT_FROM.split('@')[1]}>`,
-      `Date: ${new Date().toUTCString()}`,
-      'MIME-Version: 1.0',
-      'Content-Type: text/plain; charset=utf-8',
-      '',
-      message,
-    ].join('\r\n');
-    await env.ALERT_EMAIL.send(new EmailMessage(env.ALERT_FROM, env.ALERT_TO, raw));
-    return true;
-  } catch (e) {
-    console.error('notify failed', String(e));
-    return false;
-  }
-}
