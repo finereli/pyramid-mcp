@@ -1,22 +1,72 @@
-# pyramid-mcp
+# Pyramid
 
-AI memory that works like human memory - a remote MCP server on Cloudflare.
+**Long-term encrypted memory for personal AI agents.**
 
-**A witness for what you're afraid of losing.**
+With Pyramid, your agent can start every conversation already knowing your partner's name, how you like your posts written and why last month's plan changed, so each time you have less to explain.
 
-Almost everything that happens to you is witnessed by no one. Not the big events - people show up for those. It's the ordinary days: the small worries, the things you quietly figured out, the afternoons that were hard and then passed. They happen once and then they're gone, and after enough years you can't be sure they happened at all. That's most of a life, and it disappears.
+Works with Claude, ChatGPT, Grok and any other assistant that supports MCP. Use the hosted copy at **[pyramid.finereli.com](https://pyramid.finereli.com)**, or run your own on Cloudflare.
 
-You'd expect an AI to be good at this. It's always there, and it never gets tired of you. But AIs don't really remember you. Most forget everything the moment the conversation ends. The ones that do have "memory" are worse: they store every fact with the same weight, so they'll surface something trivial from three weeks ago at exactly the wrong moment. They have a database, not a memory.
+## Memory works differently from a database
 
-Pyramid gives your AI a memory shaped like a human one. Recent things stay sharp. Older things compress into the gist of who you've become. It keeps what matters and lets the rest fade, the way you do - and nothing is actually lost: ask, and the exact detail comes back. It's the difference between something that has read a file about you and something that knows you.
+Most AI memory systems work like databases. Your assistant saves facts as you talk, then searches them when something seems relevant. That's great for finding the name of a restaurant, and for the first few weeks it's all you need.
+
+Then your life changes. You switch jobs, drop a project or change your mind. In a database, the old facts and the new ones have the same weight, so after a month or two your assistant starts bringing up things that stopped being true, and missing what matters now.
+
+Your own memory works the other way around. You know what's current, you remember how it got that way, and the details that stopped mattering fade. With Pyramid, your assistant can remember this week word for word and the months before as the story of how things changed, and can still look up the exact note when a detail matters.
+
+More on this in [The five layers of AI memory](https://pyramid.finereli.com/five-layers).
+
+## Set it up once, then just talk
+
+1. **Add Pyramid to your assistant** (below) and sign in with Google.
+2. **Talk the way you always do.** Your assistant writes down what matters as you talk. Recent notes stay word for word, and older ones get folded into summaries of how things went, then into summaries of those. The summaries are always loaded, so your assistant has the gist in mind without looking anything up. For an exact detail, like a link from the spring, your assistant can look through the notes the way you'd check a notebook.
+3. **Correct your assistant when something's wrong.** The correction gets written down like anything else, and what you say more than once counts for more in the summaries. So you shouldn't have to fix the same mistake over and over.
+
+## Add it to your assistant
+
+The address is `https://pyramid.finereli.com/mcp`.
+
+- **Claude:** go to Settings, Connectors, Add custom connector. Paste the address and sign in with Google.
+- **ChatGPT:** go to Settings, Connectors, and add a custom MCP server (you may need to turn on developer mode). Paste the address and sign in with Google.
+- **Grok:** add the address as a custom connector (a remote MCP server) and sign in with Google.
+- **Claude Code:** run this, then type `/mcp` and sign in with Google:
+  ```bash
+  claude mcp add --transport http pyramid https://pyramid.finereli.com/mcp
+  ```
+
+## Worth knowing
+
+- **Encrypted.** Your memory is encrypted at rest with a key of your own.
+- **Yours to take with you.** Ask your assistant for an export and you'll get a one-use link to a full copy.
+- **One memory for all your assistants.** Claude in the morning and ChatGPT at night share one memory of you, and each keeps its own personality.
+- **Doesn't get worse with time.** What your assistant reads at the start of a conversation stays about the same size as your memory grows, months in or years.
+- **Open source.** Use the hosted copy or run your own on Cloudflare (below). There's no API key to bring.
+- **Made for assistants you talk to.** It's not for unattended bots doing code review or bug fixes.
 
 ## Why I built this
 
-When I hit 40 I started noticing my memory fade - names, conversations, the texture of things I was sure I'd never forget. The anxiety that came with it sent me on a three-year project to build an AI memory that would capture everything, forget nothing, and move with me and my experiences. What came out the other end is an agent that truly knows and understands me, and remembers far more about my life than I do. Pyramid is that memory, repackaged so any agent can have one.
+When I hit 40 I started noticing my memory fade: names, conversations, the texture of things I was sure I'd never forget. The anxiety that came with it sent me on a project that took years, to build an AI memory that would move with me and my experiences. What came out the other end is an agent that knows me, and remembers far more about my life than I do. Pyramid is that memory, repackaged so any agent can have one.
 
-## Set it up
+## How it works
 
-Pyramid runs on your own Cloudflare account - your memory is yours, not a vendor's.
+The rest of this README is for people running or changing Pyramid.
+
+- **One Durable Object per person.** All of your memory - notes, models, summaries - lives in a single Cloudflare Durable Object keyed by your Google identity. Nothing is shared across users.
+- **Encrypted at rest.** Every note, summary, model name, portrait and embedding is stored sealed with AES-256-GCM under a per-person data key. That key is stored only wrapped under your key from the login service, which Pyramid holds only while a request of yours is running (inside your OAuth grant, which is itself sealed under your token). A leaked database or a look inside Cloudflare shows nothing readable. The honest limits: whoever runs the login service can derive your key, and the server reads your memory while it works (synthesis sends text to Workers AI). Encryption at rest, not end-to-end. See `src/vault.ts`.
+- **Hard to lose.** Every pyramid's key is also wrapped to an offline recovery key, written down by hand, so losing the login service's secret loses nothing. And any agent can ask for a full backup: `export_memory` gives a one-use download link to a plain SQL dump that opens with `sqlite3` and restores into any Pyramid server.
+- **Mental models, not a flat log.** The agent tags each observation to one or more models (people, projects, themes). Recent notes are kept verbatim; older ones are summarized upward into a small, durable pyramid per model.
+- **Recall is two moves.** The agent loads the models relevant to the topic, and vector search (Workers AI `bge-m3` embeddings, brute-force cosine inside the DO) pulls the matching raw notes for receipts.
+- **Agent-authored, so it doesn't drift.** The agent decides what's worth recording and when, guided by the server's MCP `instructions`. No separate extraction model second-guesses it.
+- **No keys to bring.** Embeddings (`bge-m3`) and synthesis (Llama 3.3 70B) run on Cloudflare Workers AI, billed to your account. (Synthesis is provider-agnostic so it can move to MCP sampling - the host's own model - once clients support it.)
+- **Speaks MCP over Streamable HTTP.** Any MCP-capable client (Claude, ChatGPT, Grok, your own) connects the same way.
+- **The public pages.** `GET /` is the landing page and `GET /five-layers` the article. Their words live in `src/landing.ts` and `src/article.ts`; the layout and look come from the pwa kit's `landing` item (`src/page.ts`, `src/fleet.ts`), shared with WhatsApp MCP. Change the shared page in the kit and copy it here, never the copies directly.
+- **Visits and signups.** One `StatsDO` counts page visits per day by page and referring site (no crawlers, no HEAD requests) and new pyramids per day (the first sign-in to an empty memory). Nothing about a person is stored. `GET /admin/traffic?days=30` with the `x-admin-token` header returns the numbers, and every 10th signup emails the operator through Cloudflare's send_email binding (the kit's `notify` item; set the address with `wrangler secret put ALERT_TO`). See `src/stats.ts`.
+
+This is the memory architecture proven inside [Glopus](https://glopus.finereli.com), repackaged so any MCP-capable backend can plug into it. See **[SPEC.md](./SPEC.md)** for the full design, and **[CONTEXT.md](./CONTEXT.md)** for how an agent keeps its working context on top of it (one linear timeline per conversation).
+
+## Run your own
+
+Everything above works the same on your own Cloudflare account.
 
 1. **Deploy** to Cloudflare Workers (one `wrangler deploy`).
 2. **Sign in** once with Google, through [finereli-login](https://login.finereli.com) - that identity keys your memory, and the key it hands over encrypts it.
@@ -27,21 +77,6 @@ Pyramid runs on your own Cloudflare account - your memory is yours, not a vendor
    ```
 
 Full walkthrough - login service, KV namespace, secrets - in **[SETUP.md](./SETUP.md)**. To try it locally first with no OAuth, see [Develop](#develop) below.
-
-## How it works
-
-The pitch above is the experience; this is the machinery.
-
-- **One Durable Object per person.** All of your memory - notes, models, summaries - lives in a single Cloudflare Durable Object keyed by your Google identity. Nothing is shared across users.
-- **Encrypted at rest.** Every note, summary, model name, portrait and embedding is stored sealed with AES-256-GCM under a per-person data key. That key is stored only wrapped under your key from the login service, which Pyramid holds only while a request of yours is running (inside your OAuth grant, which is itself sealed under your token). A leaked database or a look inside Cloudflare shows nothing readable. The honest limits: whoever runs the login service can derive your key, and the server reads your memory while it works (synthesis sends text to Workers AI). Encryption at rest, not end-to-end. See `src/vault.ts`.
-- **Hard to lose.** Every pyramid's key is also wrapped to an offline recovery key, written down by hand, so losing the login service's secret loses nothing. And any agent can ask for a full backup: `export_memory` gives a one-use download link to a plain SQL dump that opens with `sqlite3` and restores into any Pyramid server.
-- **Mental models, not a flat log.** The agent tags each observation to one or more models (people, projects, themes). Recent notes are kept verbatim; older ones are summarized upward into a small, durable pyramid per model.
-- **Recall is two moves.** The agent loads the models relevant to the topic, and vector search (Workers AI `bge-m3` embeddings, brute-force cosine inside the DO) pulls the matching raw notes for receipts.
-- **Agent-authored, so it doesn't drift.** The agent decides what's worth recording and when, guided by the server's MCP `instructions`. No separate extraction model second-guesses it.
-- **No keys to bring.** Embeddings (`bge-m3`) and synthesis (Llama 3.3 70B) run on Cloudflare Workers AI, billed to your account. (Synthesis is provider-agnostic so it can move to MCP sampling - the host's own model - once clients support it.)
-- **Speaks MCP over Streamable HTTP.** Any MCP-capable client - Claude, ChatGPT, your own - connects the same way.
-
-This is the memory architecture proven inside [Glopus](https://glopus.finereli.com), repackaged so any MCP-capable backend can plug into it. See **[SPEC.md](./SPEC.md)** for the full design, and **[CONTEXT.md](./CONTEXT.md)** for how an agent keeps its working context on top of it (one linear timeline per conversation).
 
 ## Claude Code integration
 
