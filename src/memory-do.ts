@@ -311,6 +311,14 @@ export class MemoryDO extends DurableObject<Env> {
     return this.getConfig('vault') !== undefined;
   }
 
+  /** How much is here, for the operator (/admin/usage): counts and dates only, nothing sealed. */
+  usage(): { notes: number; summaries: number; firstNote: string | null; lastNote: string | null } {
+    const o = this.sql.exec<{ n: number; first: number | null; last: number | null }>('SELECT COUNT(*) AS n, MIN(timestamp) AS first, MAX(timestamp) AS last FROM observations').one();
+    const s = this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM summaries').one();
+    const day = (t: number | null) => (t == null ? null : new Date(t > 1e12 ? t : t * 1000).toISOString().slice(0, 10));
+    return { notes: o.n, summaries: s.n, firstNote: day(o.first), lastNote: day(o.last) };
+  }
+
   /** The unlocked vault, if a request brought the key in the last VAULT_TTL_MS. */
   private activeVault(): Vault | null {
     if (this.vault && Date.now() > this.vaultUntil) { this.vault = null; this.vaultKey = ''; }

@@ -9,6 +9,7 @@ import type { Env } from './index.js';
 import { landingResponse } from './landing.js';
 import { emailList, trafficSummary } from './stats.js';
 import { articleResponse, ARTICLE_PATH } from './article.js';
+import { privacyResponse, PRIVACY_PATH } from './privacy.js';
 import { RECALL_RECENCY, RECALL_SUMMARIES } from './mcp.js';
 import { splitStatements } from './dump.js';
 
@@ -40,6 +41,7 @@ export async function devHandler(request: Request, env: Env): Promise<Response> 
 
   if (url.pathname === '/' && request.method === 'GET') return landingResponse();
   if (url.pathname === ARTICLE_PATH && request.method === 'GET') return articleResponse();
+  if (url.pathname === PRIVACY_PATH && request.method === 'GET') return privacyResponse();
 
   return new Response('pyramid-mcp (dev auth) — POST /mcp with x-user-id. See SPEC.md.', { status: 200 });
 }
@@ -56,6 +58,20 @@ export async function adminHandler(request: Request, env: Env): Promise<Response
   }
   const url = new URL(request.url);
   const stubFor = (uid: string) => env.MEMORY_DO.get(env.MEMORY_DO.idFromName(uid));
+
+  // How much each signed-up person has stored: GET /admin/usage. Counts and dates only.
+  if (url.pathname === '/admin/usage' && request.method === 'GET') {
+    const subs = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await env.OAUTH_KV.list({ prefix: 'grant:', cursor });
+      for (const k of page.keys) subs.add(k.name.split(':')[1]!);
+      cursor = page.list_complete ? undefined : page.cursor;
+    } while (cursor);
+    const emails = new Map((await emailList(env).catch(() => [])).map((p) => [p.sub, p.email] as const));
+    const rows = await Promise.all([...subs].map(async (sub) => ({ email: emails.get(sub) ?? null, ...(await stubFor(sub).usage()) })));
+    return Response.json(rows.sort((a, b) => b.notes - a.notes));
+  }
 
   // The addresses people signed in with (stats.ts): GET /admin/emails
   if (url.pathname === '/admin/emails' && request.method === 'GET') return Response.json(await emailList(env));

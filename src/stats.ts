@@ -48,8 +48,8 @@ export class StatsDO extends DurableObject<StatsEnv> {
   }
 
   /** Everyone's address, oldest first. For the operator only (/admin/emails). */
-  emails(): { email: string; first_seen: string; last_seen: string }[] {
-    return this.ctx.storage.sql.exec<{ email: string; first_seen: string; last_seen: string }>(`SELECT email, first_seen, last_seen FROM people ORDER BY first_seen`).toArray();
+  emails(): { sub: string; email: string; first_seen: string; last_seen: string }[] {
+    return this.ctx.storage.sql.exec<{ sub: string; email: string; first_seen: string; last_seen: string }>(`SELECT sub, email, first_seen, last_seen FROM people ORDER BY first_seen`).toArray();
   }
 
   visit(page: string, src: string): void {

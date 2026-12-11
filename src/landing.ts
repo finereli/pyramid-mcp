@@ -65,7 +65,7 @@ export const CONTENT: LandingContent = {
   ] },
   nav: [{ label: 'Five layers of memory', href: '/five-layers' }],
   topLink: { label: 'GitHub', href: REPO },
-  footer: [{ label: 'Source on GitHub', href: REPO }, { label: 'Run your own', href: `${REPO}/blob/main/SETUP.md` }],
+  footer: [{ label: 'Source on GitHub', href: REPO }, { label: 'Run your own', href: `${REPO}/blob/main/SETUP.md` }, { label: 'Privacy', href: '/privacy' }],
 };
 
 const LANDING_HTML = renderLanding(CONTENT);
