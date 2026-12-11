@@ -445,7 +445,12 @@ const TOOLS: ToolDef[] = [
       try { qv = await memory.embed(query); }
       catch (e) { console.error('[recall] embed failed:', e); return 'Recall is temporarily unavailable (embedding error). Try again shortly.'; }
       const weight = (v: unknown, dflt: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : dflt);
-      return formatRecall(memory.searchObservations(qv, RECALL_LIMIT, weight(args.recency, RECALL_RECENCY), true, scope.agent, weight(args.summaries, RECALL_SUMMARIES)), memory.getTimezone(), scope.agent);
+      const found = formatRecall(memory.searchObservations(qv, RECALL_LIMIT, weight(args.recency, RECALL_RECENCY), true, scope.agent, weight(args.summaries, RECALL_SUMMARIES)), memory.getTimezone(), scope.agent);
+      // The raw imported conversations, for detail the notes about them left out (docs/IMPORT.md).
+      const raw = memory.searchImportChunks(qv);
+      if (raw.length === 0) return found;
+      const name = (s: string) => (s === 'chatgpt' ? 'ChatGPT' : s === 'claude' ? 'Claude' : s);
+      return `${found}\n\nFrom imported conversations (the original words, for detail the notes left out):\n\n${raw.map((c) => `[${name(c.source)} conversation, ${new Date(c.at).toISOString().slice(0, 10)}] ${c.text.length > 1500 ? c.text.slice(0, 1500) + '...' : c.text}`).join('\n\n')}`;
     },
   },
   {

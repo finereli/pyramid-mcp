@@ -1089,6 +1089,21 @@ export class MemoryDO extends DurableObject<Env> {
    * `summaryBoost` (0-1) shrinks summaries' scores by that fraction, favouring
    * arcs over receipts.
    */
+  /**
+   * Search the raw imported conversations (docs/IMPORT.md), the last resort under notes and
+   * summaries: the best chunks above `minSim`, newest first among equals.
+   */
+  searchImportChunks(query: number[], limit = 2, minSim = 0.55): Array<{ text: string; at: number; source: string; sim: number }> {
+    const q = normalizeVec(query);
+    const rows = this.sql.exec<{ text: ArrayBuffer | string; at: number; source: string; embedding: ArrayBuffer | null }>('SELECT text, at, source, embedding FROM import_chunks WHERE embedding IS NOT NULL').toArray();
+    return rows
+      .map((r) => ({ r, sim: dot(q, this.openVec(r.embedding as ArrayBuffer, 'import.vec')) }))
+      .filter((x) => x.sim >= minSim)
+      .sort((a, b) => b.sim - a.sim || b.r.at - a.r.at)
+      .slice(0, limit)
+      .map(({ r, sim }) => ({ text: this.open(r.text, 'import.chunk'), at: r.at, source: r.source, sim }));
+  }
+
   searchObservations(query: number[], limit = 20, timeWeight = 0.3, includeSummaries = true, agent?: string, summaryBoost = 0): ObservationMatch[] {
     const q = normalizeVec(query);
     const now = Date.now();

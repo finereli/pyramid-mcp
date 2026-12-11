@@ -56,3 +56,15 @@ describe('parseNotes', () => {
     expect(parseNotes('not json', new Set()).notes).toEqual([]);
   });
 });
+
+describe('recall falls back on imported conversations', () => {
+  it('returns the original words of an imported conversation', async () => {
+    const stub = env.MEMORY_DO.get(env.MEMORY_DO.idFromName('import-' + crypto.randomUUID()));
+    await stub.enableStubSynthesis();
+    await stub.stageImport({ digest: [conv('q', 0, 'The sourdough starter needs feeding with rye flour every twelve hours, says my baker friend Ilse.')], replay: [] });
+    await finish(stub);
+    const qv = await stub.embed('how often to feed the sourdough starter with rye flour');
+    const hits = await stub.searchImportChunks(qv, 2, 0.3);
+    expect(hits[0]?.text).toContain('Ilse');
+  });
+});
