@@ -18,6 +18,8 @@
  */
 import { DurableObject } from 'cloudflare:workers';
 import { countSignup, type StatsEnv } from './stats.js';
+import type { ImportConversation } from './import/parse.js';
+import { IMPORT_SYSTEM, WINDOW_CHARS, parseNotes, windowPrompt, windows, type ImportMode } from './import/steps.js';
 import { handleMcpRequest } from './mcp.js';
 import { synthesize, looksLikeReasoning } from './synth.js';
 import { embed, embedOne, EMBEDDING_DIM } from './embeddings.js';
@@ -26,7 +28,16 @@ import { AGENT_HEADER, CONVERSATION_HEADER, DEFAULT_AGENT, isSelfModel, isValidA
 import { createVault, openVault, personKey, vaultFromDek, SEAL_OVERHEAD, type Vault, type VaultRecord } from './vault';
 
 /** The column labels sealed values are bound to (vault.ts). Never rename one once data is sealed under it. */
-type Field = 'obs.text' | 'sum.text' | 'model.desc' | 'portrait.text' | 'portrait.why' | 'obs.vec' | 'sum.vec';
+interface ImportState {
+  state: 'running' | 'paused' | 'done' | 'failed';
+  conversations: number;
+  windows: number;
+  started: number;
+  finished?: number;
+  errors: number;
+  error?: string;
+}
+type Field = 'obs.text' | 'sum.text' | 'model.desc' | 'portrait.text' | 'portrait.why' | 'obs.vec' | 'sum.vec' | 'import.conv' | 'import.earlier' | 'import.chunk' | 'import.vec';
 const NAME = 'model.name';
 import { recoveryKeyId } from './recovery';
 import { DUMP_TABLES, importable, insertStatement, splitStatements } from './dump.js';
@@ -296,6 +307,29 @@ export class MemoryDO extends DurableObject<Env> {
     // and nothing can roll it up. Drop any such rows; the pyramid regrows
     // incrementally from the observations. Idempotent and cheap.
     this.sql.exec('DELETE FROM summaries WHERE NOT EXISTS (SELECT 1 FROM summary_sources ss WHERE ss.summary_id = summaries.id)');
+    // Importing a conversation history (docs/IMPORT.md): the queue of staged conversations,
+    // and the raw conversations kept in chunks for recall to fall back on.
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS import_queue (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        source      TEXT NOT NULL,
+        mode        TEXT NOT NULL,
+        ended_at    INTEGER NOT NULL,
+        payload     BLOB NOT NULL,
+        windows     INTEGER NOT NULL,
+        next_window INTEGER NOT NULL DEFAULT 0,
+        notes       INTEGER NOT NULL DEFAULT 0,
+        earlier     BLOB,
+        done        INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS import_chunks (
+        id        TEXT PRIMARY KEY,
+        source    TEXT NOT NULL,
+        at        INTEGER NOT NULL,
+        text      BLOB NOT NULL,
+        embedding BLOB
+      );
+    `);
   }
 
   // ---------- Encryption ----------
@@ -370,6 +404,7 @@ export class MemoryDO extends DurableObject<Env> {
     }
     this.vaultKey = keyB64;
     this.vaultUntil = Date.now() + VAULT_TTL_MS;
+    await this.resumeImport();
     return 'ok';
   }
 
@@ -870,6 +905,133 @@ export class MemoryDO extends DurableObject<Env> {
    * `source` marks where it came from (e.g. 'import'). Notes without an
    * embedding get one from /admin/reembed.
    */
+  // ---------- Importing a conversation history (docs/IMPORT.md) ----------
+
+  private importState(): ImportState | null {
+    const raw = this.getConfig('import_state');
+    return raw ? (JSON.parse(raw) as ImportState) : null;
+  }
+  private setImportState(st: ImportState): void { this.setConfig('import_state', JSON.stringify(st)); }
+
+  /**
+   * Stage a planned import and start it. Needs the vault open (the caller's keyed request).
+   * v1 only imports into a memory with no summaries yet: notes dated months back would
+   * otherwise land after summaries that already cover those months.
+   */
+  async stageImport(plan: { replay: ImportConversation[]; digest: ImportConversation[] }): Promise<{ ok: true; conversations: number; windows: number } | { ok: false; error: string }> {
+    this.v(); // throws if sealed and closed
+    const st = this.importState();
+    if (st && (st.state === 'running' || st.state === 'paused')) return { ok: false, error: 'An import is already running.' };
+    const summaries = this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM summaries').one().n;
+    if (summaries > 0) return { ok: false, error: 'This memory already has summaries. For now, importing works only into a new memory.' };
+    const items: Array<{ c: ImportConversation; mode: ImportMode }> = [
+      ...plan.digest.map((c) => ({ c, mode: 'digest' as const })),
+      ...plan.replay.map((c) => ({ c, mode: 'replay' as const })),
+    ].sort((a, b) => a.c.endedAt - b.c.endedAt);
+    let total = 0;
+    this.sql.exec('DELETE FROM import_queue');
+    for (const { c, mode } of items) {
+      const n = windows(c, WINDOW_CHARS[mode]).length;
+      total += n;
+      this.sql.exec('INSERT INTO import_queue (source, mode, ended_at, payload, windows) VALUES (?, ?, ?, ?, ?)',
+        c.source, mode, c.endedAt, this.seal(JSON.stringify(c), 'import.conv'), n);
+    }
+    this.setImportState({ state: 'running', conversations: items.length, windows: total, started: Date.now(), errors: 0 });
+    await this.ctx.storage.setAlarm(Date.now() + 100);
+    return { ok: true, conversations: items.length, windows: total };
+  }
+
+  /** Progress, for the import page. Counts only. */
+  importStatus(): { state: ImportState['state'] | 'none'; conversations: number; done: number; windows: number; windowsDone: number; notes: number; error?: string } {
+    const st = this.importState();
+    if (!st) return { state: 'none', conversations: 0, done: 0, windows: 0, windowsDone: 0, notes: 0 };
+    const q = this.sql.exec<{ done: number; wdone: number; notes: number }>('SELECT COALESCE(SUM(done), 0) AS done, COALESCE(SUM(next_window), 0) AS wdone, COALESCE(SUM(notes), 0) AS notes FROM import_queue').one();
+    return { state: st.state, conversations: st.conversations, done: q.done, windows: st.windows, windowsDone: q.wdone, notes: q.notes, ...(st.error ? { error: st.error } : {}) };
+  }
+
+  /** Resume a paused import once the vault is open again. */
+  private async resumeImport(): Promise<void> {
+    const st = this.importState();
+    if (st?.state === 'paused') { st.state = 'running'; this.setImportState(st); await this.ctx.storage.setAlarm(Date.now() + 100); }
+  }
+
+  /** One step of the import, then the next alarm. */
+  override async alarm(): Promise<void> {
+    const st = this.importState();
+    if (!st || st.state !== 'running') return;
+    if (this.isEncrypted() && !this.activeVault()) { st.state = 'paused'; this.setImportState(st); return; }
+    // The job keeps the vault open while it runs (in memory only, as during a request).
+    if (this.vault) this.vaultUntil = Date.now() + VAULT_TTL_MS;
+    let more = false;
+    try {
+      more = await this.importStep();
+      if (!more) {
+        // Every conversation is in: finish the summaries, a few calls per alarm.
+        const r = await this.advanceAll({ maxCalls: 6 });
+        await this.reembedBatch(40);
+        more = r.remaining;
+        if (!more) { st.state = 'done'; st.finished = Date.now(); this.sql.exec('DELETE FROM import_queue WHERE done = 1'); }
+      }
+      st.errors = 0;
+    } catch (e) {
+      if (e instanceof LockedError) { st.state = 'paused'; this.setImportState(st); return; }
+      console.error('[import] step failed', String(e));
+      st.errors++;
+      if (st.errors >= 5) { st.state = 'failed'; st.error = String(e).slice(0, 300); }
+      more = st.state === 'running';
+    }
+    this.setImportState(st);
+    if (more && st.state === 'running') await this.ctx.storage.setAlarm(Date.now() + (st.errors ? 5000 * st.errors : 50));
+  }
+
+  /** Turn the next window of the next conversation into dated notes. False when the queue is empty. */
+  private async importStep(): Promise<boolean> {
+    const row = this.sql.exec<{ id: number; source: string; mode: string; payload: ArrayBuffer | string; next_window: number; windows: number; earlier: ArrayBuffer | string | null }>(
+      'SELECT id, source, mode, payload, next_window, windows, earlier FROM import_queue WHERE done = 0 ORDER BY ended_at, id LIMIT 1').toArray()[0];
+    if (!row) return false;
+    const c = JSON.parse(this.open(row.payload, 'import.conv')) as ImportConversation;
+    const mode = row.mode as ImportMode;
+    const ws = windows(c, WINDOW_CHARS[mode]);
+    const w = ws[row.next_window];
+    if (!w) { this.sql.exec('UPDATE import_queue SET done = 1 WHERE id = ?', row.id); return true; }
+    const earlier = row.earlier ? (JSON.parse(this.open(row.earlier, 'import.earlier')) as string[]) : [];
+    const models = this.listModels().filter((m) => !isSelfModel(m.name)).map((m) => ({ name: m.name, description: m.description ?? '' }));
+    const prompt = windowPrompt({ conversation: c, window: w, mode, models, earlier });
+    const raw = await this.runImportSynth(prompt, c.title, w.index);
+    const { notes, newModels } = parseNotes(raw, new Set(models.map((m) => m.name)));
+    for (const m of newModels) this.createModel(m.name, m.description);
+    const source = `import:${row.source}`;
+    let vecs: number[][] = [];
+    if (notes.length) { try { vecs = await embed(this.env.AI, notes.map((n) => n.text)); } catch (e) { console.error('[import] embed failed', String(e)); } }
+    this.bulkLoad([], notes.map((n, i) => ({ text: n.text, timestamp: w.at, models: n.models, embedding: vecs[i], source })));
+    await this.storeImportChunks(row.source, w.messages, w.at, c.source === 'chatgpt' ? 'ChatGPT' : 'Claude');
+    const nextEarlier = [...earlier, ...notes.map((n) => n.text)].slice(-20);
+    const last = row.next_window + 1 >= ws.length;
+    this.sql.exec('UPDATE import_queue SET next_window = next_window + 1, notes = notes + ?, earlier = ?, done = ? WHERE id = ?',
+      notes.length, this.seal(JSON.stringify(nextEarlier), 'import.earlier'), last ? 1 : 0, row.id);
+    // Build summaries as the months go by, so they form in date order.
+    await this.advanceAll({ maxCalls: 2 });
+    return true;
+  }
+
+  /** Keep the raw text of a window, in chunks with embeddings, for recall to fall back on. */
+  private async storeImportChunks(source: string, messages: ImportConversation['messages'], at: number, assistant: string): Promise<void> {
+    const text = messages.map((m) => `${m.role === 'user' ? 'Person' : assistant}: ${m.text}`).join('\n\n');
+    const chunks: string[] = [];
+    for (let i = 0; i < text.length; i += 4000) chunks.push(text.slice(i, i + 4000));
+    let vecs: number[][] = [];
+    try { vecs = await embed(this.env.AI, chunks); } catch (e) { console.error('[import] chunk embed failed', String(e)); }
+    chunks.forEach((t, i) => this.sql.exec('INSERT INTO import_chunks (id, source, at, text, embedding) VALUES (?, ?, ?, ?, ?)',
+      crypto.randomUUID(), source, at, this.seal(t, 'import.chunk'), vecs[i] ? this.sealVec(vecs[i]!, 'import.vec') : null));
+  }
+
+  private async runImportSynth(prompt: string, title: string, part: number): Promise<string> {
+    const stub = this.getConfig('synth_stub');
+    if (stub === 'fail') throw new Error('stub synthesis failure');
+    if (stub) return JSON.stringify({ notes: [{ text: `Imported note from "${title}", part ${part + 1}.`, models: ['user', 'imported-topic'] }], new_models: [{ name: 'imported-topic', description: 'A topic the import found.' }] });
+    return synthesize(this.env.AI, IMPORT_SYSTEM, prompt, { maxTokens: 2500 });
+  }
+
   bulkLoad(
     models: Array<{ name: string; description: string }>,
     observations: Array<{ text: string; timestamp: number; models: string[]; embedding?: number[]; tz?: string; source?: string; agent?: string }>,
