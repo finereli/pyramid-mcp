@@ -1,6 +1,6 @@
 # Importing a conversation history
 
-Status: in progress on branch `import-history`. Not deployed.
+Status: in progress on branch `import-history`. Not deployed. Done: parsing (ChatGPT, Claude), selection, the job (`MemoryDO.stageImport`, `importStatus`, `alarm`), recall over the raw conversations. Next: the upload page and its sign-in, then a cost run.
 
 ## Why
 
@@ -28,7 +28,7 @@ The people Pyramid is for have used AI memory long enough to watch it break, so 
 
 **Import into an empty memory (v1).** Summaries are built from each model's oldest unsummarized notes, so notes dated months back, added to a memory that already has summaries for those months, would land in the wrong place. A new user's memory is empty, and that's the migration case. The page refuses an import into a memory that already has summaries, until we handle merging.
 
-**The person's key.** Everything stored is sealed, so the job needs the vault open while it writes. The vault opens with any keyed request and stays open a few minutes. While the import page is open it keeps the vault open, and the job runs. If the page closes, the job pauses and carries on the next time the vault opens: back on the page, or when the person's agent uses Pyramid. The page says so.
+**The person's key.** Everything stored is sealed, so the job needs the vault open while it writes. The vault opens with the keyed request that starts the import, and the job keeps it open in memory while it runs, the same way a request does; the key is never written down. If the Durable Object restarts (a deploy, a crash), the key is gone and the job pauses. It carries on the next time the vault opens: back on the import page, or when the person's agent uses Pyramid.
 
 **Source and agent.** Imported notes are stored with `source: 'import:chatgpt'` (or claude) and no agent, so they belong to the shared memory, not to any one agent's self.
 
