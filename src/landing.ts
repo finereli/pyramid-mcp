@@ -5,7 +5,6 @@
 import { renderLanding, landingResponse as respond, type LandingContent } from './page.js';
 
 const MCP = 'https://pyramid.finereli.com/mcp';
-const CLAUDE_CODE = `claude mcp add --transport http pyramid ${MCP}`;
 const REPO = 'https://github.com/finereli/pyramid-mcp';
 const pyramidIcon = '<svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 4 29 27H3Z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><path d="M9.6 16h12.8M6.3 21.8h19.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
@@ -25,7 +24,7 @@ export const CONTENT: LandingContent = {
     { tab: 'Claude', how: 'Go to Settings, Connectors, Add custom connector. Paste this and sign in with Google:', code: MCP },
     { tab: 'ChatGPT', how: 'Go to Settings, Connectors, and add a custom MCP server (you may need to turn on developer mode). Paste this and sign in with Google:', code: MCP },
     { tab: 'Grok', how: 'Add this as a custom connector (a remote MCP server) and sign in with Google:', code: MCP },
-    { tab: 'Claude Code', how: 'Run this, then type /mcp and sign in with Google:', code: CLAUDE_CODE },
+    { tab: 'Gemini', how: 'Add this as a custom connector (a remote MCP server) and sign in with Google:', code: MCP },
   ] },
   picture: {
     kind: 'claude',
@@ -43,15 +42,15 @@ export const CONTENT: LandingContent = {
     "Your assistant knows how the last few months went, too: Maya started a new job in the spring, the two of you kept putting the trip off, and last week you weren't sure she'd get the time off at all. So the answer starts from where things stand today.",
   ] },
   bridge: { h: 'Set it up once, then just talk', steps: [
-    { h: 'Add Pyramid to your assistant', p: 'In Claude, ChatGPT or Grok, add this address as a connector and sign in with Google.',
-      extra: `<div class="cmd"><code>${esc(MCP)}</code></div><p class="muted alt">In Claude Code, run <code>${esc(CLAUDE_CODE)}</code>, then type <code>/mcp</code>.</p>` },
+    { h: 'Add Pyramid to your assistant', p: 'In Claude, ChatGPT, Grok or Gemini, add this address as a connector and sign in with Google.',
+      extra: `<div class="cmd"><code>${esc(MCP)}</code></div>` },
     { h: 'Talk the way you always do', p: "Your assistant writes down what matters as you talk. Recent notes stay word for word. Older ones are summarized into the story of how things went, and those summaries are summarized again. The summaries are always loaded, so your assistant has the gist in mind without looking anything up, the way you do. For an exact detail, like a link from the spring, your assistant can look through the notes the way you'd check a notebook." },
     { h: "Correct your assistant when something's wrong", p: "The correction gets written down like anything else, and what you say more than once counts for more in the summaries. So you shouldn't have to fix the same mistake over and over." },
   ] },
   explain: { h: 'What long-term means', p: [
     "Your life changes. You switch jobs, drop projects and change your mind. In Pyramid, the last few weeks stay word for word and the months before become the story of how things changed. With both, your assistant can tell what's true now from what used to be.",
     "Your memory grows, but what your assistant reads at the start of a conversation stays about the same size. Ten months of daily use, about 5 MB of notes, comes to roughly 5,000 tokens.",
-    "Your memory isn't tied to one assistant. Claude, ChatGPT and Grok can all use the same one, and when you move to another assistant or to your own copy on Cloudflare, you take it with you.",
+    "Your memory isn't tied to one assistant. Claude, ChatGPT, Grok and Gemini can all use the same one, and when you move to another assistant or to your own copy on Cloudflare, you take it with you.",
     "Your assistant decides what's worth remembering, so the memory gets better as the models do. Summaries are written once and never rewritten, and the original notes stay as they were, so small mistakes don't build up over time.",
   ], link: { label: 'The five layers of AI memory', href: '/five-layers' } },
   worth: { h: 'Worth knowing', items: [
