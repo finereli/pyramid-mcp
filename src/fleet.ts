@@ -1,4 +1,4 @@
-// pwa-kit: landing/functions/fleet.ts v13
+// pwa-kit: landing/functions/fleet.ts v14
 /**
  * fleet.ts - the Fleet's products, as each one's own landing page states them, for the
  * "one more thing" cards on the others. One list, so changing a product's headline here and
@@ -25,7 +25,7 @@ export const FLEET: readonly FleetProduct[] = [
     accent: '#9a5a00',
     accentDark: '#f0a845',
     headline: 'Long-term encrypted memory for personal AI agents',
-    subhead: "With Pyramid, your agent can start every conversation already knowing your partner's name, how you like your posts written and why last month's plan changed, so each time you have less to explain.",
+    subhead: "A memory that gets better the longer you use it. With Pyramid, your agent can start every conversation already knowing your partner's name, how you like your posts written and why last month's plan changed, so each time you have less to explain.",
   },
   {
     name: 'WhatsApp MCP',
