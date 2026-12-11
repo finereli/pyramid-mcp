@@ -1,0 +1,58 @@
+import { env, runDurableObjectAlarm } from 'cloudflare:test';
+import { describe, it, expect } from 'vitest';
+import { parseNotes } from '../src/import/steps.js';
+
+const day = (d: number) => Date.UTC(2026, 8, 1) + d * 86_400_000;
+const conv = (id: string, d: number, text = 'We talked about the Lisbon trip with Maya.') => ({
+  id, source: 'chatgpt' as const, title: `Chat ${id}`, startedAt: day(d), endedAt: day(d) + 60_000,
+  messages: [{ role: 'user' as const, text, at: day(d) }, { role: 'assistant' as const, text: 'Noted.', at: day(d) + 60_000 }],
+});
+
+/** Run alarms until the import stops running (the scheduled alarm may also fire on its own). */
+async function finish(stub: DurableObjectStub<import('../src/memory-do.js').MemoryDO>) {
+  const until = Date.now() + 15_000;
+  while ((await stub.importStatus()).state === 'running' && Date.now() < until) {
+    await runDurableObjectAlarm(stub);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+describe('import job', () => {
+  it('turns staged conversations into notes with their original dates, then finishes', async () => {
+    const stub = env.MEMORY_DO.get(env.MEMORY_DO.idFromName('import-' + crypto.randomUUID()));
+    await stub.enableStubSynthesis();
+    const r = await stub.stageImport({ digest: [conv('a', 0), conv('b', 10)], replay: [conv('c', 40)] });
+    expect(r).toEqual({ ok: true, conversations: 3, windows: 3 });
+    await finish(stub);
+    const st = await stub.importStatus();
+    expect(st.state).toBe('done');
+    expect(st.notes).toBe(0); // done rows are cleared when the import finishes
+    const model = (await stub.listModels()).find((m) => m.name === 'imported-topic');
+    expect(model).toBeTruthy();
+    const notes = await stub.listObservationsForModel(model!.id);
+    expect(notes.map((n) => n.timestamp).sort()).toEqual([day(0) + 60_000, day(10) + 60_000, day(40) + 60_000]);
+  });
+
+  it('refuses a memory that already has summaries', async () => {
+    const stub = env.MEMORY_DO.get(env.MEMORY_DO.idFromName('import-' + crypto.randomUUID()));
+    await stub.enableStubSynthesis();
+    const notes = Array.from({ length: 40 }, (_, i) => ({ text: `Note number ${i} about the person.`, timestamp: day(i), models: ['user'] }));
+    await stub.bulkLoad([], notes);
+    await stub.advanceAll({ maxCalls: 5 });
+    const again = await stub.stageImport({ digest: [conv('z', 100)], replay: [] });
+    expect(again.ok).toBe(false);
+  });
+});
+
+describe('parseNotes', () => {
+  it('reads fenced JSON, keeps known and new topics, defaults to user, drops junk', () => {
+    const raw = 'Here you go:\n```json\n{"notes":[{"text":"Eli wants to move to Portugal in December.","models":["travel","nonsense"]},{"text":"short"},{"text":"Maya changed jobs in the spring.","models":[]}],"new_models":[{"name":"travel","description":"Trips and moves"},{"name":"Bad Name!","description":"x"},{"name":"self","description":"no"}]}\n```';
+    const { notes, newModels } = parseNotes(raw, new Set(['user', 'world']));
+    expect(newModels).toEqual([{ name: 'travel', description: 'Trips and moves' }]);
+    expect(notes).toEqual([
+      { text: 'Eli wants to move to Portugal in December.', models: ['travel'] },
+      { text: 'Maya changed jobs in the spring.', models: ['user'] },
+    ]);
+    expect(parseNotes('not json', new Set()).notes).toEqual([]);
+  });
+});
