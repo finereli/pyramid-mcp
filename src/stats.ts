@@ -1,9 +1,12 @@
 /**
  * stats.ts - visits to the public pages and new pyramids, counted per day in one Durable
- * Object, with an email to the operator every SIGNUP_EMAIL_EVERY signups.
+ * Object, with an email to the operator every SIGNUP_EMAIL_EVERY signups; and the email
+ * address each person signs in with, so the operator can reach the people using Pyramid
+ * (news, outages), as WhatsApp MCP does.
  *
- * Nothing about a person is stored: a visit is a day, a page and the referring site's host;
- * a signup is a day. Counting never fails the request that triggered it.
+ * A visit is a day, a page and the referring site's host; a signup is a day. The address
+ * list is the only thing here about a person, and it never goes in an email. Counting and
+ * remembering never fail the request that triggered them.
  */
 import { DurableObject } from 'cloudflare:workers';
 import { notify, isMilestone, type NotifyEnv } from './notify.js';
@@ -35,6 +38,18 @@ export class StatsDO extends DurableObject<StatsEnv> {
     super(ctx, env);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS visits (day TEXT, page TEXT, source TEXT, n INTEGER, PRIMARY KEY (day, page, source))`);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS signups (day TEXT PRIMARY KEY, n INTEGER)`);
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS people (sub TEXT PRIMARY KEY, email TEXT NOT NULL, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL)`);
+  }
+
+  /** The address someone signed in with, kept current on every sign-in. */
+  remember(sub: string, email: string): void {
+    const now = new Date().toISOString();
+    this.ctx.storage.sql.exec(`INSERT INTO people VALUES (?, ?, ?, ?) ON CONFLICT (sub) DO UPDATE SET email = excluded.email, last_seen = excluded.last_seen`, sub, email, now, now);
+  }
+
+  /** Everyone's address, oldest first. For the operator only (/admin/emails). */
+  emails(): { email: string; first_seen: string; last_seen: string }[] {
+    return this.ctx.storage.sql.exec<{ email: string; first_seen: string; last_seen: string }>(`SELECT email, first_seen, last_seen FROM people ORDER BY first_seen`).toArray();
   }
 
   visit(page: string, src: string): void {
@@ -88,5 +103,14 @@ export async function countSignup(env: StatsEnv): Promise<void> {
   if (!env.STATS_DO) return;
   try { await stats(env).signup(); } catch (e) { console.error('stats:signup', String(e)); }
 }
+
+/** Keep the address someone signed in with. Never stops a sign-in. */
+export async function rememberEmail(env: StatsEnv, sub: string, email: string | undefined): Promise<void> {
+  const e = email?.trim().toLowerCase();
+  if (!env.STATS_DO || !e) return;
+  try { await stats(env).remember(sub, e); } catch (err) { console.error('stats:remember', String(err)); }
+}
+
+export const emailList = (env: StatsEnv) => stats(env).emails();
 
 export const trafficSummary = (env: StatsEnv, days: number) => stats(env).summary(days);

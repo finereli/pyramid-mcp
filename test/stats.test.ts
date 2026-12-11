@@ -42,3 +42,14 @@ describe('a new pyramid counts as a signup', () => {
     expect((await stats.summary(1)).signupsAllTime).toBe(before + 1);
   });
 });
+
+describe('email addresses', () => {
+  it('keeps one current address per person', async () => {
+    const s = fresh();
+    await s.remember('sub-1', 'a@example.com');
+    await s.remember('sub-2', 'b@example.com');
+    await s.remember('sub-1', 'a2@example.com');
+    const list = await s.emails();
+    expect(list.map((p) => p.email)).toEqual(['a2@example.com', 'b@example.com']);
+  });
+});

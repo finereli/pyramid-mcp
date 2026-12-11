@@ -21,7 +21,7 @@
 import type { Env } from './index.js';
 import { landingResponse } from './landing.js';
 import { articleResponse, ARTICLE_PATH } from './article.js';
-import { countVisit } from './stats.js';
+import { countVisit, rememberEmail } from './stats.js';
 import { AGENT_HEADER, DEFAULT_AGENT, agentForClient, isValidAgent } from './agents.js';
 import { KEY_HEADER } from './memory-do.js';
 import { redeemWithKey } from './login-key';
@@ -88,6 +88,9 @@ export const loginAuthHandler = {
         console.error('oauth:wrong-key', { sub: person.sub });
         return plain('Sign-in failed', 'Your memory is sealed with a different key than the login service gave. Nothing was changed.', 403);
       }
+
+      // Keep the address they signed in with, so the operator can reach them (stats.ts).
+      await rememberEmail(env, person.sub, person.email);
 
       // The agent is the MCP client's registered name, looked up from the client id.
       const oauthReq = JSON.parse(saved) as { clientId: string };
