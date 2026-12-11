@@ -15,11 +15,11 @@ export const CONTENT: LandingContent = {
   icon: pyramidIcon,
   theme: { accent: '#9a5a00', accentDark: '#f0a845', band: '#fbf3e4', bandDark: '#1d1912' },
   title: 'Pyramid - Long-term encrypted memory for personal AI agents',
-  description: "Long-term encrypted memory for personal AI agents. A memory that gets better the longer you use it. Pyramid is an MCP server, so the same memory works in Claude today and in ChatGPT or Grok tomorrow.",
+  description: "Long-term encrypted memory for personal AI agents. A memory that gets better the longer you use it. Pyramid is an MCP server, so if you switch from Claude to Grok, or from ChatGPT to Gemini, the new agent will know everything the old one did.",
   headline: 'Long-term encrypted memory for personal AI agents',
   subhead: [
     "A memory that gets better the longer you use it. Your agent can keep up as your plans, projects and the people in your life change over months and years.",
-    "Pyramid is an MCP server, so the same memory works in Claude today and in ChatGPT or Grok tomorrow.",
+    "Pyramid is an MCP server, so if you switch from Claude to Grok, or from ChatGPT to Gemini, the new agent will know everything the old one did.",
   ],
   install: { label: 'Add Pyramid to', tabs: [
     { tab: 'Claude', how: 'Go to Settings, Connectors, Add custom connector. Paste this and sign in with Google:', code: MCP },
