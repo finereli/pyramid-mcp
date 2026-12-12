@@ -1,6 +1,6 @@
 # Importing a conversation history
 
-Status: in progress on branch `import-history`. Not deployed. Done: parsing (ChatGPT, Claude), selection, the job (`MemoryDO.stageImport`, `importStatus`, `alarm`), recall over the raw conversations. Next: the upload page and its sign-in, then a cost run.
+Status: in progress on branch `import-history`. Not deployed. Done: parsing (ChatGPT, Claude), selection, the job (`MemoryDO.stageImport`, `importStatus`, `alarm`), recall over the raw conversations. Cost run done (see Costs). Next: the upload page and its sign-in, a cap on the number of imports, the Haiku comparison, and Claude Code sessions as an input.
 
 ## Why
 
@@ -34,10 +34,19 @@ The people Pyramid is for have used AI memory long enough to watch it break, so 
 
 ## Costs
 
-To estimate before launch, by running Eli's own export (or a sample) through it:
+Measured on Dec 12, 2026 with `scripts/import-run.ts` (stats for any export; `--sample N` runs real conversations through the models and writes a report outside the repo).
 
-- Characters in, notes out, and Workers AI cost per 100 conversations, for replay and for digest.
-- The budget that keeps one import under a set cost (for example, a dollar), and what share of a heavy user's history that covers.
+**Prices.** Qwen 3.8 27B on Workers AI: $0.45 per million input tokens, $3.20 output. Haiku 5.5: $0.10 and $0.50, the same from Anthropic and on OpenRouter, and Anthropic's Batch API takes 50% off. bge-m3 embeddings: $0.0118 per million tokens, about a cent per import.
+
+**Per million characters of conversation**, writing the notes: about $0.25 on Qwen (measured, 8-conversation sample), about $0.06 on Haiku and $0.03 with the Batch API (estimated from the same sample's tokens, plus 30% for Haiku's tokenizer). The summaries built afterwards add about $0.08 on Qwen (estimated from about 3 notes per 10K characters).
+
+**The limit is 6M characters.** One heavy single-agent user's history: about 3.6M characters of claude.ai over almost three years (about 1M a month at its busiest), and about 4.4M of Claude Code in the three months still on disk. 6M is roughly a year of conversations worth remembering at that intensity: generous for one person with one agent, small for someone running many agents in parallel. A full 6M import costs about $2 on Qwen and $0.85 on Haiku, or about $0.30 with Haiku on the Batch API for the notes and summaries both. That's cheap per person but not free at scale, so imports need a cap on how many we allow until the import becomes a paid feature.
+
+**What counts.** Only the visible text of messages: tool calls and results, thinking, attachments and compaction summaries are left out. For Claude Code, keeping only the person's messages and Claude's last reply per turn barely helps (4.1M against 4.4M), because the final replies are most of what Claude writes.
+
+## Getting the export
+
+Claude's export arrives as a manifest JSON listing one-time links, one per part (conversations, projects, artifacts, Claude Code cloud sessions, account metadata). Each link opens a claude.ai page that asks the person's logged-in session for a signed URL and then downloads; the first open spends the link. A Worker can't follow them, since that needs the person's claude.ai login. The person downloads the parts themselves, and only `conversations-000.zip` is needed for chat history. Later: accept the manifest on the import page and show which links to download and upload. Claude Code keeps sessions on disk only for a limited time, so most people have a few months of those at most.
 
 ## Formats
 
@@ -47,6 +56,6 @@ To estimate before launch, by running Eli's own export (or a sample) through it:
 
 ## Open questions
 
-- Which model for replay: Workers AI (Qwen) keeps it in one bill; Haiku was better in the Slow Reader replay. Decide after the cost run.
+- Which model for replay: Haiku 5.5 costs about a quarter of Qwen and was better in the Slow Reader replay; with the Batch API it suits the import's alarm loop. Not yet compared on the same sample. In the Qwen sample, Qwen filed notes under topics it had just made when they didn't belong, wrote digest notes up to ~900 characters, and 1 of 8 answers didn't parse.
 - How long the replay window is: 30 days to start.
 - Whether to let the person's own agent do the replay instead (their subscription, no cost to us), with Pyramid only staging the conversations.

@@ -76,16 +76,8 @@ export interface Env {
 /** The self model's description; each agent gets its own self model (see agents.ts). */
 export const SELF_DESCRIPTION = "The agent's own self-model — its voice, dispositions, and evolving sense of who it is.";
 
-/**
- * The shared seed models, protected from archive/rename. Cold-start scaffold.
- * Each agent's self model is a seed too, created the first time that agent calls.
- */
-export const SEED_MODELS: ReadonlyArray<{ name: string; description: string }> = [
-  { name: 'user', description: 'The human it primarily serves — who they are, what they care about, the central column of memory.' },
-  { name: 'system', description: 'The operating substrate — how the agent works, what it knows about itself as software, its tools and constraints.' },
-  { name: 'world', description: 'Everything else, until it differentiates into specific models. An escape valve, not a destination.' },
-  { name: 'memory', description: 'The meta-model: how memory is organized in this instance — when to fold vs. split, what counts as stale, how this agent carves up its life.' },
-];
+export { SEED_MODELS } from './seed-models.js';
+import { SEED_MODELS } from './seed-models.js';
 
 export const PROTECTED_SEED_NAMES: ReadonlySet<string> = new Set(SEED_MODELS.map(m => m.name));
 
