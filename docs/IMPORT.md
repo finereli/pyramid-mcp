@@ -6,6 +6,27 @@ Status: in progress on branch `import-history`. Not deployed. Done: parsing (Cha
 
 The people Pyramid is for have used AI memory long enough to watch it break, so they arrive with months or years of conversations in another assistant. Without an import, Pyramid starts them from zero, which is the opposite of the promise. With one, Pyramid is the way to switch assistants and keep what the old one knew.
 
+## The plan (Dec 12, 2026): parked until a launch moment
+
+What exists on this branch is the engine (parsing, selection, the job, recall over raw conversations) and two scripts (`import-preview.ts`, `import-run.ts`). The rest waits for a significant model release that gets people switching, so the import, the page and the announcement go out together. Build in this order:
+
+1. **Notes in date order, with the memory as it stood.** Each window gets what a live agent would have at that point: the topic list, the latest notes and the newest summaries. Then corrections can show up ("earlier I noted X; now they say Y"), and topics arise one at a time, the way they do live. No topic planning up front. Imported notes will still be drier and more objective than live ones, because we can't recreate the conversation's own conditions (the model that had it, with the memory it had then). That's acceptable.
+2. **A fold pass** every ~50 windows that merges topics that turned out to be the same.
+3. **Haiku through OpenRouter** (`OPENROUTER_API_KEY` is in the Cloudflare Secrets Store), replacing Qwen: about a fifth of the price, and in the cost run Qwen misfiled notes under fresh topics, wrote long notes and broke JSON 1 time in 8. No Batch API: each window depends on the one before.
+4. **The import page**, in this order:
+   1. Sign in with Google.
+   2. How to get your export, per assistant. Claude: Settings, Privacy, Export data, then the email with the manifest. ChatGPT: Settings, Data controls, Export, then one download link.
+   3. Upload the manifest (Claude). The page lists the download links to use (mainly conversations), each good once, in your own browser.
+   4. Upload the zips. The browser opens them and nothing is sent yet: how many conversations, from when to when, what fits the limit, and a way to leave any conversation out.
+   5. What happens to your data, before the button: the conversations go to Pyramid and are read by Anthropic's model to write notes (under Anthropic's API terms, no training); the notes, and the original conversations if you keep them, are encrypted with your key; nothing else is kept; how to delete it.
+   6. Import, with progress. The page can be closed.
+   7. Done: connect your new assistant (the landing page's tabs).
+5. **An email when it's done**, through Resend (`RESEND_API_KEY` in the Secrets Store). Cloudflare's send_email binding only reaches verified addresses, so it can't write to users.
+6. **A cap** on imports until it's a paid feature (it costs us about $1 per full import on Haiku).
+7. **Launch with the release:** the migration guide for that switch (the first of the programmatic SEO pages), the landing page's "Bring your history" item, and Show HN.
+
+Later: existing memories (merging into months that already have summaries), Claude Code sessions as a source (on disk, so a local command, not an upload), Gemini Takeout.
+
 ## What the person does
 
 1. Exports their history from the old assistant: ChatGPT (Settings, Data controls, Export), Claude (Settings, Privacy, Export data), later Gemini (Google Takeout).
