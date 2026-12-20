@@ -51,6 +51,13 @@
   // key (api.ts). Sign-in itself goes through login.finereli.com (oauth.ts).
   "services": [
     { "binding": "LOGIN", "service": "finereli-login", "entrypoint": "KeyApi" }
+  ],
+
+  // The model that writes imported notes (src/import/llm.ts): Claude Haiku through OpenRouter.
+  // The key lives in the account's Secrets Store; find the store with
+  // `wrangler secrets-store store list --remote`.
+  "secrets_store_secrets": [
+    { "binding": "OPENROUTER_API_KEY", "store_id": "7ba59b34686647f9919d85e570d385ca", "secret_name": "OPENROUTER_API_KEY" }
   ]
 
   // Secrets (set via `wrangler secret put`; never commit): ADMIN_TOKEN, ALERT_TO.

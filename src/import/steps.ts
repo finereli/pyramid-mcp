@@ -36,13 +36,16 @@ export function windows(c: ImportConversation, size: number): ImportWindow[] {
 }
 
 export interface ImportNote { text: string; models: string[] }
+export interface ImportMemoryContext { summaries: Array<{ model: string; text: string; end: number }>; recent: Array<{ at: number; text: string }> }
 export interface ImportNewModel { name: string; description: string }
 
-export const IMPORT_SYSTEM = `You are bringing a person's past conversations with an AI assistant into a long-term memory, so a new assistant can start out knowing them. You read a conversation and write the notes the assistant would have written down at the time, if it had kept a diary of what it learned about this person.
+export const IMPORT_SYSTEM = `You are bringing a person's past conversations with an AI assistant into a long-term memory, so a new assistant can start out knowing them. You read their conversations one part at a time, in the order they happened, and write the notes the assistant would have written down at the time, if it had kept a diary of what it learned about this person.
 
-Write each note as a short diary entry from the assistant's side: what the person said, wanted, decided, felt or changed their mind about, with specifics (names, places, numbers, dates) and their own words in quotes where they matter. Stick to what the conversation shows. Don't infer, embellish or praise. Skip small talk, the assistant's own explanations, and anything that only mattered inside the conversation (a code fix, a formula) unless it says something lasting about the person or their work.
+With each part you get the memory as it stood at that moment: the topics so far, the latest summaries, and the most recent notes. Use it the way you'd use your own memory. Don't repeat what's already there. When the person says something that changes or contradicts an earlier note (a plan that moved, a decision reversed, a project dropped), write down the change and what it replaced.
 
-File each note under one to three topics from the topic list. Use "user" for things about the person themselves. When a lasting person, project or theme doesn't fit an existing topic, add a new topic: a short lowercase name with hyphens and a one-line description.
+Write each note as a short diary entry from the assistant's side: what the person said, wanted, decided, felt or changed their mind about, with specifics (names, places, numbers, dates) and their own words in quotes where they matter. One thing per note, in two to four sentences. Call the person by their name once the conversations show it. Stick to what the conversation shows. Don't infer, embellish or praise. Skip small talk, the assistant's own explanations, and anything that only mattered inside the conversation (a code fix, a formula) unless it says something lasting about the person or their work.
+
+File each note under one to three topics from the topic list. Use "user" for things about the person themselves. Prefer an existing topic. Add a new topic only for a lasting person, project or theme that none of the existing ones covers: a short lowercase name with hyphens and a one-line description.
 
 Answer with JSON only, in this shape:
 {"notes":[{"text":"...","models":["user","topic-name"]}],"new_models":[{"name":"topic-name","description":"..."}]}
@@ -58,12 +61,20 @@ export function windowPrompt(opts: {
   models: Array<{ name: string; description: string }>;
   /** Notes already written from earlier windows of this conversation. */
   earlier: string[];
+  /** The memory as it stood before this window: the newest summaries and the latest notes. */
+  memory?: ImportMemoryContext;
 }): string {
-  const { conversation: c, window: w, mode, models, earlier } = opts;
+  const { conversation: c, window: w, mode, models, earlier, memory } = opts;
   const assistant = c.source === 'chatgpt' ? 'ChatGPT' : 'Claude';
   const lines = w.messages.map((m) => `${m.role === 'user' ? 'Person' : assistant}: ${m.text}`).join('\n\n');
+  const summaries = memory?.summaries.length
+    ? `Latest summaries:\n${memory.summaries.map((m) => `- ${m.model} (to ${fmtDate(m.end)}): ${m.text}`).join('\n')}` : '';
+  const recent = memory?.recent.length
+    ? `Most recent notes:\n${memory.recent.map((n) => `- [${fmtDate(n.at)}] ${n.text}`).join('\n')}` : '';
   return [
     `Topics:\n${models.map((m) => `- ${m.name}: ${m.description}`).join('\n')}`,
+    summaries,
+    recent,
     `Conversation: "${c.title}", with ${assistant}, started ${fmtDate(c.startedAt)}.` +
       (w.count > 1 ? ` This is part ${w.index + 1} of ${w.count}, up to ${fmtDate(w.at)}.` : ''),
     earlier.length ? `Notes already written from earlier parts (don't repeat them):\n${earlier.map((t) => `- ${t}`).join('\n')}` : '',

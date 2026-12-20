@@ -19,7 +19,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import { countSignup, type StatsEnv } from './stats.js';
 import type { ImportConversation } from './import/parse.js';
-import { IMPORT_SYSTEM, WINDOW_CHARS, parseNotes, windowPrompt, windows, type ImportMode } from './import/steps.js';
+import { IMPORT_SYSTEM, WINDOW_CHARS, parseNotes, windowPrompt, windows, type ImportMode, type ImportMemoryContext } from './import/steps.js';
+import { importModelCall, IMPORT_MODEL, type SecretBinding } from './import/llm.js';
 import { handleMcpRequest } from './mcp.js';
 import { synthesize, looksLikeReasoning } from './synth.js';
 import { embed, embedOne, EMBEDDING_DIM } from './embeddings.js';
@@ -71,6 +72,8 @@ export interface Env {
   PUBLIC_ORIGIN?: string;
   /** Visits and signups (stats.ts). */
   STATS_DO?: StatsEnv['STATS_DO'];
+  /** OpenRouter, from the account's Secrets Store: the model that writes imported notes (import/llm.ts). */
+  OPENROUTER_API_KEY?: SecretBinding;
 }
 
 /** The self model's description; each agent gets its own self model (see agents.ts). */
@@ -929,16 +932,18 @@ export class MemoryDO extends DurableObject<Env> {
         c.source, mode, c.endedAt, this.seal(JSON.stringify(c), 'import.conv'), n);
     }
     this.setImportState({ state: 'running', conversations: items.length, windows: total, started: Date.now(), errors: 0 });
+    this.setConfig('import_tokens', JSON.stringify({ in: 0, out: 0 }));
     await this.ctx.storage.setAlarm(Date.now() + 100);
     return { ok: true, conversations: items.length, windows: total };
   }
 
   /** Progress, for the import page. Counts only. */
-  importStatus(): { state: ImportState['state'] | 'none'; conversations: number; done: number; windows: number; windowsDone: number; notes: number; error?: string } {
+  importStatus(): { state: ImportState['state'] | 'none'; conversations: number; done: number; windows: number; windowsDone: number; notes: number; error?: string; tokens?: { in: number; out: number }; started?: number; finished?: number } {
     const st = this.importState();
     if (!st) return { state: 'none', conversations: 0, done: 0, windows: 0, windowsDone: 0, notes: 0 };
+    const tokens = JSON.parse(this.getConfig('import_tokens') ?? '{"in":0,"out":0}') as { in: number; out: number };
     const q = this.sql.exec<{ done: number; wdone: number; notes: number }>('SELECT COALESCE(SUM(done), 0) AS done, COALESCE(SUM(next_window), 0) AS wdone, COALESCE(SUM(notes), 0) AS notes FROM import_queue').one();
-    return { state: st.state, conversations: st.conversations, done: q.done, windows: st.windows, windowsDone: q.wdone, notes: q.notes, ...(st.error ? { error: st.error } : {}) };
+    return { state: st.state, conversations: st.conversations, done: q.done, windows: st.windows, windowsDone: q.wdone, notes: q.notes, tokens, started: st.started, ...(st.finished ? { finished: st.finished } : {}), ...(st.error ? { error: st.error } : {}) };
   }
 
   /** Resume a paused import once the vault is open again. */
@@ -988,7 +993,7 @@ export class MemoryDO extends DurableObject<Env> {
     if (!w) { this.sql.exec('UPDATE import_queue SET done = 1 WHERE id = ?', row.id); return true; }
     const earlier = row.earlier ? (JSON.parse(this.open(row.earlier, 'import.earlier')) as string[]) : [];
     const models = this.listModels().filter((m) => !isSelfModel(m.name)).map((m) => ({ name: m.name, description: m.description ?? '' }));
-    const prompt = windowPrompt({ conversation: c, window: w, mode, models, earlier });
+    const prompt = windowPrompt({ conversation: c, window: w, mode, models, earlier, memory: this.importContext(earlier) });
     const raw = await this.runImportSynth(prompt, c.title, w.index);
     const { notes, newModels } = parseNotes(raw, new Set(models.map((m) => m.name)));
     for (const m of newModels) this.createModel(m.name, m.description);
@@ -1017,11 +1022,39 @@ export class MemoryDO extends DurableObject<Env> {
       crypto.randomUUID(), source, at, this.seal(t, 'import.chunk'), vecs[i] ? this.sealVec(vecs[i]!, 'import.vec') : null));
   }
 
+  /**
+   * The memory as it stood before the next window, the way a live agent would see it: each
+   * topic's newest summary and the latest notes. Imported notes go in in date order, so "latest"
+   * is the moment the window comes from. Notes from earlier parts of the same conversation are
+   * listed separately in the prompt, so they're left out here.
+   */
+  private importContext(earlier: string[]): ImportMemoryContext {
+    const skip = new Set(earlier);
+    const recent = (this.sql.exec<{ text: ArrayBuffer | string; timestamp: number }>(
+      'SELECT text, timestamp FROM observations ORDER BY timestamp DESC LIMIT 30').toArray())
+      .map((r) => ({ at: r.timestamp, text: this.open(r.text, 'obs.text') }))
+      .filter((n) => !skip.has(n.text)).slice(0, 25).reverse()
+      .map((n) => ({ at: n.at, text: n.text.length > 400 ? n.text.slice(0, 400) + '...' : n.text }));
+    const summaries = (this.sql.exec<{ name: string; text: ArrayBuffer | string; end_timestamp: number }>(
+      `SELECT m.name AS name, s.text AS text, s.end_timestamp AS end_timestamp FROM summaries s JOIN models m ON m.id = s.model_id
+       WHERE s.id = (SELECT s2.id FROM summaries s2 WHERE s2.model_id = s.model_id ORDER BY s2.end_timestamp DESC, s2.tier DESC LIMIT 1)
+       ORDER BY s.end_timestamp DESC LIMIT 12`).toArray())
+      .filter((r) => !isSelfModel(r.name))
+      .map((r) => { const t = this.open(r.text, 'sum.text'); return { model: r.name, end: r.end_timestamp, text: t.length > 800 ? t.slice(0, 800) + '...' : t }; });
+    return { summaries, recent };
+  }
+
   private async runImportSynth(prompt: string, title: string, part: number): Promise<string> {
     const stub = this.getConfig('synth_stub');
     if (stub === 'fail') throw new Error('stub synthesis failure');
     if (stub) return JSON.stringify({ notes: [{ text: `Imported note from "${title}", part ${part + 1}.`, models: ['user', 'imported-topic'] }], new_models: [{ name: 'imported-topic', description: 'A topic the import found.' }] });
-    return synthesize(this.env.AI, IMPORT_SYSTEM, prompt, { maxTokens: 2500 });
+    if (!this.env.OPENROUTER_API_KEY) throw new Error('No OPENROUTER_API_KEY binding: the import has no model to write notes with.');
+    const r = await importModelCall(await this.env.OPENROUTER_API_KEY.get(), IMPORT_SYSTEM, prompt, { maxTokens: 2500 });
+    // Kept apart from import_state, which the alarm holds in memory and writes back after each step.
+    const t = JSON.parse(this.getConfig('import_tokens') ?? '{"in":0,"out":0}') as { in: number; out: number };
+    this.setConfig('import_tokens', JSON.stringify({ in: t.in + r.inputTokens, out: t.out + r.outputTokens }));
+    console.log('[import] window', { model: IMPORT_MODEL, in: r.inputTokens, out: r.outputTokens });
+    return r.text;
   }
 
   bulkLoad(

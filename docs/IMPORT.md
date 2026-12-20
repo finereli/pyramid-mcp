@@ -1,6 +1,6 @@
 # Importing a conversation history
 
-Status: in progress on branch `import-page` (rebased from `import-history`). Not deployed. Done: parsing (ChatGPT, Claude), selection, the job (`MemoryDO.stageImport`, `importStatus`, `alarm`), recall over the raw conversations, and the import page (`/import`: sign-in, the Claude manifest, the zip opened in the browser, a one-screen summary of what fits, upload, progress; `src/import/server.ts`, `client.ts`, `page.ts`). The page is gated: only the Google ids or emails in the `IMPORT_ALLOW` secret can import until `IMPORT_OPEN=true`. Next: Haiku through OpenRouter with the memory as it stood (the page already names Haiku), the fold pass, the done email, a cap, self-serve delete, and an end-to-end run on a real export.
+Status: in progress on branch `import-page` (rebased from `import-history`). Not deployed. Done: parsing (ChatGPT, Claude), selection, the job (`MemoryDO.stageImport`, `importStatus`, `alarm`), recall over the raw conversations, and the import page (`/import`: sign-in, the Claude manifest, the zip opened in the browser, a one-screen summary of what fits, upload, progress; `src/import/server.ts`, `client.ts`, `page.ts`). The page is gated: only the Google ids or emails in the `IMPORT_ALLOW` secret can import until `IMPORT_OPEN=true`. Haiku 5.5 through OpenRouter now writes the notes (`src/import/llm.ts`, the Secrets Store's OPENROUTER_API_KEY), and each window sees the memory as it stood (`importContext`: each topic's newest summary, the latest 25 notes). Next: the fold pass if a real run needs it, the done email, a cap, self-serve delete, and an end-to-end run on a real export.
 
 ## Why
 
@@ -56,6 +56,10 @@ Later: existing memories (merging into months that already have summaries), Clau
 **The person's key.** Everything stored is sealed, so the job needs the vault open while it writes. The vault opens with the keyed request that starts the import, and the job keeps it open in memory while it runs, the same way a request does; the key is never written down. If the Durable Object restarts (a deploy, a crash), the key is gone and the job pauses. It carries on the next time the vault opens: back on the import page, or when the person's agent uses Pyramid.
 
 **Source and agent.** Imported notes are stored with `source: 'import:chatgpt'` (or claude) and no agent, so they belong to the shared memory, not to any one agent's self.
+
+## Haiku sample (Dec 21, 2026)
+
+`scripts/import-replay.ts` runs a whole import outside the Durable Object, windows in order with the memory built up as it goes, and writes every note to a report outside the repo. On 135K characters of one real Claude conversation (the Pyramid landing page work, split into 8 dated parts): 23 windows, 109 notes, 3 new topics, no failed answers, $0.028, 148 s. The notes were faithful and specific, quoted the person, and wrote down changes of plan. After asking for one thing per note in two to four sentences, the median note fell from 402 to 310 characters. At that rate a full 6M import is about $1.25 for the notes, and roughly an hour and a half of windows one after another.
 
 ## Costs
 
