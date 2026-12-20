@@ -41,6 +41,7 @@ The address is `https://pyramid.finereli.com/mcp`.
 - **Yours to take with you.** Ask your assistant for an export and you'll get a one-use link to a full copy.
 - **One memory for all your assistants.** Claude in the morning and ChatGPT at night share one memory of you, and each keeps its own personality.
 - **Doesn't get worse with time.** What your assistant reads at the start of a conversation stays about the same size as your memory grows, months in or years.
+- **Free for personal use.** I'm keeping the hosted copy free for personal use. Later, I plan to charge businesses and teams.
 - **Open source.** Use the hosted copy or run your own on Cloudflare (below). There's no API key to bring.
 - **Made for assistants you talk to.** It's not for unattended bots doing code review or bug fixes.
 

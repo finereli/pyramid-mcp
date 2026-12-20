@@ -58,8 +58,12 @@ ${cmd(MCP)}
 <h2>5. Try Astra, and go back whenever you like</h2>
 <p>Pick GPT-6.3 Astra, type @, choose Pyramid, and ask about something you'd normally have to explain first. Add Pyramid to Claude too (Settings, Connectors, Add custom connector, same address). Whatever you tell either one goes into the same memory, so you can use whichever suits the day.</p>
 
+<h2>Yours to keep, wherever you want it</h2>
+<p>Pyramid is open source. You can use the hosted copy or run your own on a Cloudflare account. To move from the hosted copy to your own, ask your assistant for a backup of your memory and restore it into your copy, as the <a href="https://github.com/finereli/pyramid-mcp/blob/main/SETUP.md" rel="noopener">setup guide</a> describes. So your memory doesn't depend on any one assistant, or on my service.</p>
+<p>The hosted copy is free for personal use, and so is an import of up to 6 million characters. Later, I plan to charge businesses and teams.</p>
+
 <h2>What happens to your conversations</h2>
-<p>The export opens in your browser, and only the conversations you choose go to Pyramid. An AI model reads them to write the notes, under its provider's API terms, which don't allow training on them. The notes and the original conversations are encrypted with a key of your own. Nothing else is kept, and you can delete all of it whenever you want. The details are in the <a href="/privacy">privacy policy</a>.</p>
+<p>The export opens in your browser, and only the conversations you choose go to Pyramid. Claude Haiku 5.5 reads them to write the notes, through OpenRouter, and neither Anthropic nor OpenRouter trains on what's sent through their APIs. The notes and the original conversations are encrypted with a key of your own. Nothing else is kept, and you can delete all of it whenever you want. The details are in the <a href="/privacy">privacy policy</a>.</p>
 `,
     closing: { h: 'Move your history once, then switch models as often as you like.', button: 'Bring your Claude history', href: '/import' },
     nav: [{ label: 'What Pyramid is', href: '/' }],

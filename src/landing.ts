@@ -55,7 +55,7 @@ export const CONTENT: LandingContent = {
   ], link: { label: 'The five layers of AI memory', href: '/five-layers' } },
   worth: { h: 'Worth knowing', items: [
     { h: 'Encrypted', p: 'Your memory is encrypted at rest with a key of your own.' },
-    { h: 'Free for now', p: 'The hosted copy is free. I may charge a small fee later to cover hosting.' },
+    { h: 'Free for personal use', p: "I'm keeping the hosted copy free for personal use. Later, I plan to charge businesses and teams." },
     { h: 'Open source', p: "Use the hosted copy or run your own on Cloudflare. There's no API key to bring." },
     { h: 'Made for assistants you talk to', p: "It's for assistants you talk to every day, not unattended bots doing code review or bug fixes. I've been building it for years, through dozens of versions, and a handful of people use it every day." },
   ] },
