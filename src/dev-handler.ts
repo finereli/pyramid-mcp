@@ -10,6 +10,7 @@ import { landingResponse } from './landing.js';
 import { emailList, trafficSummary } from './stats.js';
 import { articleResponse, ARTICLE_PATH } from './article.js';
 import { privacyResponse, PRIVACY_PATH } from './privacy.js';
+import { guideResponse } from './guides.js';
 import { RECALL_RECENCY, RECALL_SUMMARIES } from './mcp.js';
 import { splitStatements } from './dump.js';
 
@@ -42,6 +43,7 @@ export async function devHandler(request: Request, env: Env): Promise<Response> 
   if (url.pathname === '/' && request.method === 'GET') return landingResponse();
   if (url.pathname === ARTICLE_PATH && request.method === 'GET') return articleResponse();
   if (url.pathname === PRIVACY_PATH && request.method === 'GET') return privacyResponse();
+  if (url.pathname.startsWith('/switch/') && request.method === 'GET') { const g = guideResponse(url.pathname); if (g) return g; }
 
   return new Response('pyramid-mcp (dev auth) — POST /mcp with x-user-id. See SPEC.md.', { status: 200 });
 }

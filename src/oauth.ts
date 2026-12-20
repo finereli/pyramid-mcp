@@ -22,6 +22,7 @@ import type { Env } from './index.js';
 import { landingResponse } from './landing.js';
 import { articleResponse, ARTICLE_PATH } from './article.js';
 import { privacyResponse, PRIVACY_PATH } from './privacy.js';
+import { guideResponse } from './guides.js';
 import { countVisit, rememberEmail } from './stats.js';
 import { AGENT_HEADER, DEFAULT_AGENT, agentForClient, isValidAgent } from './agents.js';
 import { KEY_HEADER } from './memory-do.js';
@@ -58,6 +59,10 @@ export const loginAuthHandler = {
     }
     if (url.pathname === PRIVACY_PATH && (request.method === 'GET' || request.method === 'HEAD')) {
       return privacyResponse();
+    }
+    if (url.pathname.startsWith('/switch/') && (request.method === 'GET' || request.method === 'HEAD')) {
+      const guide = guideResponse(url.pathname);
+      if (guide) { countVisit(request, env, ctx, url.pathname.replace(/\/$/, '')); return guide; }
     }
 
     // 1. MCP client begins auth → park the OAuth request, send the browser to the login service.

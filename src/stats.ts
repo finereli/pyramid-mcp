@@ -78,6 +78,7 @@ export class StatsDO extends DurableObject<StatsEnv> {
       `SELECT day, SUM(CASE WHEN page = '/' THEN n ELSE 0 END) AS landing, SUM(CASE WHEN page != '/' THEN n ELSE 0 END) AS article FROM visits WHERE day >= ? GROUP BY day ORDER BY day`, since).toArray();
     const signupDays = sql.exec<{ day: string; n: number }>(`SELECT day, n FROM signups WHERE day >= ? ORDER BY day`, since).toArray();
     const sources = sql.exec<{ source: string; n: number }>(`SELECT source, SUM(n) AS n FROM visits WHERE day >= ? GROUP BY source ORDER BY n DESC LIMIT 10`, since).toArray();
+    const pages = sql.exec<{ page: string; n: number }>(`SELECT page, SUM(n) AS n FROM visits WHERE day >= ? GROUP BY page ORDER BY n DESC`, since).toArray();
     const total = sql.exec<{ t: number }>(`SELECT COALESCE(SUM(n), 0) AS t FROM signups`).one().t;
     return {
       days,
@@ -85,6 +86,7 @@ export class StatsDO extends DurableObject<StatsEnv> {
       signups: signupDays.reduce((a, d) => a + d.n, 0),
       signupsAllTime: total,
       sources,
+      pages,
       perDay: perDay.map((d) => ({ ...d, signups: signupDays.find((s) => s.day === d.day)?.n ?? 0 })),
     };
   }

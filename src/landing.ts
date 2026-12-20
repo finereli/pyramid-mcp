@@ -22,7 +22,7 @@ export const CONTENT: LandingContent = {
   ],
   install: { label: 'Add Pyramid to', tabs: [
     { tab: 'Claude', how: 'Go to Settings, Connectors, Add custom connector. Paste this and sign in with Google:', code: MCP },
-    { tab: 'ChatGPT', how: 'Go to Settings, Connectors, and add a custom MCP server (you may need to turn on developer mode). Paste this and sign in with Google:', code: MCP },
+    { tab: 'ChatGPT', how: 'On the web, go to chatgpt.com/plugins, select +, then Add custom MCP server. Paste this, choose OAuth, and sign in with Google:', code: MCP },
     { tab: 'Grok', how: 'Add this as a custom connector (a remote MCP server) and sign in with Google:', code: MCP },
     { tab: 'Gemini', how: 'Add this as a custom connector (a remote MCP server) and sign in with Google:', code: MCP },
   ] },

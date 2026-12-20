@@ -27,7 +27,8 @@ More on this in [The five layers of AI memory](https://pyramid.finereli.com/five
 The address is `https://pyramid.finereli.com/mcp`.
 
 - **Claude:** go to Settings, Connectors, Add custom connector. Paste the address and sign in with Google.
-- **ChatGPT:** go to Settings, Connectors, and add a custom MCP server (you may need to turn on developer mode). Paste the address and sign in with Google.
+- **ChatGPT:** on the web, go to chatgpt.com/plugins, select +, then Add custom MCP server. Paste the address, choose OAuth, and sign in with Google.
+- **Codex:** run `codex mcp add pyramid --url https://pyramid.finereli.com/mcp`, then `codex mcp login pyramid`.
 - **Grok:** add the address as a custom connector (a remote MCP server) and sign in with Google.
 - **Claude Code:** run this, then type `/mcp` and sign in with Google:
   ```bash
