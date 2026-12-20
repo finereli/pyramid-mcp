@@ -6,7 +6,7 @@
  * chosen here, and nothing goes to the server until the person presses Import. Then only the
  * chosen conversations' text is sent (POST /import/api/start).
  */
-import { parseExport, conversationChars, type ImportConversation } from './parse.js';
+import { parseExport, type ImportConversation } from './parse.js';
 import { planImport, type ImportLimits } from './select.js';
 import { conversationsFromZip } from './unzip.js';
 import { manifestLinks, type ManifestLink } from './manifest.js';
@@ -17,7 +17,6 @@ interface Status { signedIn: boolean; email?: string | null; allowed?: boolean; 
 const app = document.getElementById('import-app')!;
 let status: Status;
 let all: ImportConversation[] = [];
-const left = new Set<string>();
 
 const h = (tag: string, attrs: Record<string, string> = {}, ...kids: Array<Node | string>) => {
   const el = document.createElement(tag);
@@ -123,7 +122,6 @@ function renderZipStep(): void {
       if (!text) throw new Error("That zip has no conversations.json in it. From Claude, it's the zip whose name starts with conversations.");
       all = parseExport(JSON.parse(text));
       if (!all.length) throw new Error("I couldn't find any conversations in that file. If it's a Claude or ChatGPT export, tell me on X and I'll look at why.");
-      left.clear();
       renderChoice(out);
     } catch (e) {
       out.replaceChildren(h('p', { class: 'imp-error' }, e instanceof Error ? e.message : String(e)));
@@ -135,49 +133,24 @@ function renderZipStep(): void {
 }
 
 function renderChoice(out: HTMLElement): void {
-  const summary = h('p', { class: 'imp-note' });
-  const list = h('div', { class: 'imp-list' });
-  const go = button('Import', () => void start(go as HTMLButtonElement));
-  const refresh = () => {
-    const chosen = all.filter((c) => !left.has(c.id));
-    const plan = planImport(chosen, status.limits);
-    const taken = [...plan.digest, ...plan.replay];
-    const takenIds = new Set(taken.map((c) => c.id));
-    for (const lab of Array.from(list.children)) lab.classList.toggle('out', !takenIds.has(lab.getAttribute('data-id') ?? ''));
-    const first = taken.length ? Math.min(...taken.map((c) => c.startedAt)) : 0;
-    const last = taken.length ? Math.max(...taken.map((c) => c.endedAt)) : 0;
-    summary.replaceChildren(
-      taken.length
-        ? `${fmtNum(taken.length)} conversations go in, from ${fmtDate(first)} to ${fmtDate(last)}: ${fmtNum(plan.chars)} characters.`
-        : 'Nothing is chosen.',
-      ...(plan.skipped.conversations
-        ? [` ${fmtNum(plan.skipped.conversations)} older ones don't fit in one import (up to ${fmtNum(status.limits.maxChars)} characters), so they're left out.`]
-        : []),
-    );
-    go.textContent = `Import ${fmtNum(taken.length)} conversations`;
-    (go as HTMLButtonElement).disabled = taken.length === 0;
-    (go as unknown as { plan: ImportConversation[] }).plan = taken;
-  };
-  const newestFirst = [...all].sort((x, y) => y.endedAt - x.endedAt);
-  for (const c of newestFirst) {
-    const box = h('input', { type: 'checkbox' }) as HTMLInputElement;
-    box.checked = true;
-    box.addEventListener('change', () => { if (box.checked) left.delete(c.id); else left.add(c.id); refresh(); });
-    list.append(h('label', { 'data-id': c.id }, box, h('span', {}, c.title), h('small', {}, `${fmtDate(c.endedAt)} · ${fmtNum(Math.ceil(conversationChars(c) / 1000))}K`)));
-  }
+  const plan = planImport(all, status.limits);
+  const taken = [...plan.digest, ...plan.replay];
+  const first = Math.min(...taken.map((c) => c.startedAt));
+  const last = Math.max(...taken.map((c) => c.endedAt));
+  const go = button(`Import ${fmtNum(taken.length)} conversations`, () => void start(go as HTMLButtonElement, taken));
   out.replaceChildren(
-    summary,
-    p('Uncheck anything you\'d rather leave out. Greyed-out ones won\'t go in.'),
-    list,
+    h('p', { class: 'imp-note' },
+      h('strong', {}, `${fmtNum(taken.length)} conversations, ${fmtDate(first)} to ${fmtDate(last)}, ${fmtNum(plan.chars)} characters.`),
+      plan.skipped.conversations
+        ? ` ${fmtNum(plan.skipped.conversations)} older ones don't fit in one import (up to ${fmtNum(status.limits.maxChars)} characters), so they're left out.`
+        : ' All of it fits.'),
     h('h2', {}, '3. Import'),
-    p('Only the conversations you chose go to Pyramid, as text. Claude Haiku 5.5 reads them to write the notes, through OpenRouter, and neither Anthropic nor OpenRouter trains on what\'s sent through their APIs. The notes and the original conversations are encrypted with a key of your own. The details are in the ', a('/privacy', 'privacy policy'), '.'),
+    p('Only the text of these conversations goes to Pyramid. Claude Haiku 5.5 reads them to write the notes, through OpenRouter, and neither Anthropic nor OpenRouter trains on what\'s sent through their APIs. The notes and the original conversations are encrypted with a key of your own. The details are in the ', a('/privacy', 'privacy policy'), '.'),
     go,
   );
-  refresh();
 }
 
-async function start(go: HTMLButtonElement): Promise<void> {
-  const plan = (go as unknown as { plan: ImportConversation[] }).plan;
+async function start(go: HTMLButtonElement, plan: ImportConversation[]): Promise<void> {
   go.disabled = true;
   go.textContent = 'Sending...';
   const r = await fetch('/import/api/start', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ conversations: plan }) });

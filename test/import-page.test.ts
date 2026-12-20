@@ -108,4 +108,10 @@ describe('import page: routes', () => {
     const r = (await start(open, { conversations: [conv, { id: 'bad', source: 'other', messages: [] }] }))!;
     expect(await r.json()).toEqual({ ok: true, conversations: 1, windows: 1 });
   });
+
+  it('allows by sign-in email too', async () => {
+    const { mayImport } = await import('../src/import/server.js');
+    expect(mayImport(e({ IMPORT_ALLOW: 'Someone@Example.com' }), { sub: '123', email: 'someone@example.com' })).toBe(true);
+    expect(mayImport(e({ IMPORT_ALLOW: 'someone@example.com' }), { sub: '123' })).toBe(false);
+  });
 });

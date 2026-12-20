@@ -13,7 +13,8 @@
  * cookie, and the key sealed under that secret in KV. Neither half alone opens anything, and
  * the session ends after SESSION_TTL.
  *
- * Until imports open to everyone (IMPORT_OPEN=true), only the Google ids in IMPORT_ALLOW can import.
+ * Until imports open to everyone (IMPORT_OPEN=true), only the Google ids or emails in IMPORT_ALLOW
+ * (a secret, comma-separated) can import.
  */
 import type { Env } from '../index.js';
 import { redeemWithKey } from '../login-key';
@@ -71,10 +72,11 @@ export async function readSession(env: Env, request: Request): Promise<ImportSes
 
 export const sessionCookie = (value: string) => `${COOKIE}=${value}; Path=/import; Max-Age=${SESSION_TTL}; HttpOnly; Secure; SameSite=Lax`;
 
-/** Whether this person may import yet. */
-export function mayImport(env: Env, sub: string): boolean {
+/** Whether this person may import yet: everyone once IMPORT_OPEN is on, else whoever IMPORT_ALLOW names (Google ids or sign-in emails). */
+export function mayImport(env: Env, who: { sub: string; email?: string }): boolean {
   if (env.IMPORT_OPEN === 'true') return true;
-  return (env.IMPORT_ALLOW ?? '').split(',').map((s) => s.trim()).filter(Boolean).includes(sub);
+  const allowed = (env.IMPORT_ALLOW ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  return allowed.includes(who.sub.toLowerCase()) || (!!who.email && allowed.includes(who.email.toLowerCase()));
 }
 
 const memoryOf = (env: Env, sub: string) => env.MEMORY_DO.get(env.MEMORY_DO.idFromName(sub));
@@ -147,7 +149,7 @@ export async function importHandler(request: Request, env: Env): Promise<Respons
     // Reopening the memory also picks up an import that paused when it restarted.
     if ((await memory.unlock(s.key)) !== 'ok') return json({ error: 'wrong-key' }, 403);
     const [usage, progress] = await Promise.all([memory.usage(), memory.importStatus()]);
-    return json({ signedIn: true, email: s.email ?? null, allowed: mayImport(env, s.sub), memory: { notes: usage.notes, summaries: usage.summaries }, import: progress, limits: DEFAULT_LIMITS });
+    return json({ signedIn: true, email: s.email ?? null, allowed: mayImport(env, s), memory: { notes: usage.notes, summaries: usage.summaries }, import: progress, limits: DEFAULT_LIMITS });
   }
 
   if (path === '/import/api/start' && request.method === 'POST') {
@@ -155,7 +157,7 @@ export async function importHandler(request: Request, env: Env): Promise<Respons
     if (!(request.headers.get('content-type') ?? '').startsWith('application/json')) return json({ error: 'Send JSON.' }, 415);
     const s = await readSession(env, request);
     if (!s) return json({ error: 'Sign in first.' }, 401);
-    if (!mayImport(env, s.sub)) return json({ error: "Imports aren't open yet." }, 403);
+    if (!mayImport(env, s)) return json({ error: "Imports aren't open yet." }, 403);
     if (Number(request.headers.get('content-length') ?? 0) > MAX_BODY) return json({ error: 'That upload is too large.' }, 413);
     const text = await request.text();
     if (text.length > MAX_BODY) return json({ error: 'That upload is too large.' }, 413);

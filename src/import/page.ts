@@ -20,10 +20,6 @@ const STYLE = `<style>
 .imp-links { padding-left: 1.2em; } .imp-links li { margin: 6px 0; word-break: break-word; }
 .imp-note { padding: 14px 16px; border-radius: 12px; background: var(--card); }
 .imp-error { padding: 14px 16px; border-radius: 12px; background: #fde8e6; color: #7a1a10; }
-.imp-list { max-height: 420px; overflow: auto; border-radius: 12px; background: var(--card); padding: 6px 0; margin: 12px 0; }
-.imp-list label { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: baseline; padding: 6px 14px; font-size: 15px; line-height: 1.35; cursor: pointer; }
-.imp-list label.out { opacity: .5; }
-.imp-list small { white-space: nowrap; opacity: .7; }
 .linkish { font: inherit; background: none; border: 0; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; }
 .imp-bar { height: 10px; border-radius: 6px; background: var(--card); overflow: hidden; margin: 12px 0; }
 .imp-bar div { height: 100%; background: var(--accent); width: 0; transition: width .4s; }

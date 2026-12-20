@@ -1,6 +1,6 @@
 # Importing a conversation history
 
-Status: in progress on branch `import-page` (rebased from `import-history`). Not deployed. Done: parsing (ChatGPT, Claude), selection, the job (`MemoryDO.stageImport`, `importStatus`, `alarm`), recall over the raw conversations, and the import page (`/import`: sign-in, the Claude manifest, the zip opened in the browser, choosing conversations, upload, progress; `src/import/server.ts`, `client.ts`, `page.ts`). The page is gated: only Google ids in `IMPORT_ALLOW` can import until `IMPORT_OPEN=true`. Next: Haiku through OpenRouter with the memory as it stood (the page already names Haiku), the fold pass, the done email, a cap, self-serve delete, and an end-to-end run on a real export.
+Status: in progress on branch `import-page` (rebased from `import-history`). Not deployed. Done: parsing (ChatGPT, Claude), selection, the job (`MemoryDO.stageImport`, `importStatus`, `alarm`), recall over the raw conversations, and the import page (`/import`: sign-in, the Claude manifest, the zip opened in the browser, a one-screen summary of what fits, upload, progress; `src/import/server.ts`, `client.ts`, `page.ts`). The page is gated: only the Google ids or emails in the `IMPORT_ALLOW` secret can import until `IMPORT_OPEN=true`. Next: Haiku through OpenRouter with the memory as it stood (the page already names Haiku), the fold pass, the done email, a cap, self-serve delete, and an end-to-end run on a real export.
 
 ## Why
 
