@@ -1,6 +1,6 @@
 # Importing a conversation history
 
-Status: in progress on branch `import-history`. Not deployed. Done: parsing (ChatGPT, Claude), selection, the job (`MemoryDO.stageImport`, `importStatus`, `alarm`), recall over the raw conversations. Cost run done (see Costs). Next: the upload page and its sign-in, a cap on the number of imports, the Haiku comparison, and Claude Code sessions as an input.
+Status: in progress on branch `import-page` (rebased from `import-history`). Not deployed. Done: parsing (ChatGPT, Claude), selection, the job (`MemoryDO.stageImport`, `importStatus`, `alarm`), recall over the raw conversations, and the import page (`/import`: sign-in, the Claude manifest, the zip opened in the browser, choosing conversations, upload, progress; `src/import/server.ts`, `client.ts`, `page.ts`). The page is gated: only Google ids in `IMPORT_ALLOW` can import until `IMPORT_OPEN=true`. Next: Haiku through OpenRouter with the memory as it stood (the page already names Haiku), the fold pass, the done email, a cap, self-serve delete, and an end-to-end run on a real export.
 
 ## Why
 
@@ -26,6 +26,10 @@ What exists on this branch is the engine (parsing, selection, the job, recall ov
 7. **Launch with the release:** the migration guide for that switch (the first of the programmatic SEO pages), the landing page's "Bring your history" item, and Show HN.
 
 Later: existing memories (merging into months that already have summaries), Claude Code sessions as a source (on disk, so a local command, not an upload), Gemini Takeout.
+
+## The page's script
+
+`src/import/client.ts` runs in the browser and is bundled, with `parse.ts`, `select.ts`, `unzip.ts` and `manifest.ts`, into `src/import/client-bundle.ts` by `npm run build:import` (also part of `npm run deploy`). The bundle is committed so tests and typechecks work without a build step; rebuild it after changing any of those files. `unzip.ts` reads only the zip's directory and the conversations.json entry, so a multi-gigabyte ChatGPT export with images doesn't have to fit in memory. The sign-in keeps the person's key split between a secret in the cookie and the key sealed under it in KV (6 hours), so the page can reopen the memory on each visit, which also resumes a paused import.
 
 ## What the person does
 

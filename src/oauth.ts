@@ -23,6 +23,7 @@ import { landingResponse } from './landing.js';
 import { articleResponse, ARTICLE_PATH } from './article.js';
 import { privacyResponse, PRIVACY_PATH } from './privacy.js';
 import { guideResponse } from './guides.js';
+import { importHandler } from './import/server.js';
 import { countVisit, rememberEmail } from './stats.js';
 import { AGENT_HEADER, DEFAULT_AGENT, agentForClient, isValidAgent } from './agents.js';
 import { KEY_HEADER } from './memory-do.js';
@@ -64,6 +65,10 @@ export const loginAuthHandler = {
       const guide = guideResponse(url.pathname);
       if (guide) { countVisit(request, env, ctx, url.pathname.replace(/\/$/, '')); return guide; }
     }
+
+    // The import page and its API (import/server.ts).
+    const imported = await importHandler(request, env);
+    if (imported) return imported;
 
     // 1. MCP client begins auth → park the OAuth request, send the browser to the login service.
     //    The cookie ties the way back to this browser, so a link someone else started can't

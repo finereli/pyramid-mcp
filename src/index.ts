@@ -52,6 +52,9 @@ export interface Env {
   ALERT_EMAIL?: SendEmail;
   ALERT_TO?: string;
   ALERT_FROM?: string;
+  /** "true" opens the import page to everyone; until then only the Google ids in IMPORT_ALLOW (comma-separated) can import. */
+  IMPORT_OPEN?: string;
+  IMPORT_ALLOW?: string;
 }
 
 // Single-user server — no reason to force a monthly re-auth. The library's
