@@ -22,46 +22,46 @@ const claudeToAstra: Guide = {
     name: CONTENT.name,
     icon: CONTENT.icon,
     theme: CONTENT.theme,
-    title: 'Switching from Claude to ChatGPT (GPT-6.3 Astra) with your whole Claude history - Pyramid',
-    description: 'Upload a Claude export, and Pyramid turns every conversation into a long-term memory that GPT-6.3 Astra and Claude can both use. Switch to Astra, and back, without starting over.',
-    headline: 'Switch to GPT-6.3 Astra with a year of Claude conversations in memory',
-    deck: 'Upload a Claude export, and an AI model reads every conversation in the order it happened, turning them into a long-term memory that ChatGPT and Claude can both use. Astra starts out knowing what Claude knew, and you can switch back any time.',
+    title: 'How to switch from Claude to ChatGPT without starting over - Pyramid',
+    description: 'Try GPT-6.3 Astra with everything you told Claude. Upload a Claude export to Pyramid, and an AI model reads every conversation into a memory that ChatGPT and Claude can both use. Go back to Claude any time with nothing lost.',
+    headline: 'How to switch from Claude to ChatGPT without starting over',
+    deck: 'Try GPT-6.3 Astra with everything you told Claude. Upload your Claude export, and an AI model reads every conversation in the order it happened and writes a memory that ChatGPT and Claude can both use. If Astra isn\'t for you, go back to Claude with nothing lost.',
     body: `
 <h2>Why switching usually means starting over</h2>
-<p>Everything Claude learned about you lives in your Claude conversations: the projects, the people, the decisions, the things you corrected it on. When you open ChatGPT to try Astra, none of that comes along. You explain yourself again, give the new model a toy question, and go back.</p>
-<p>There are a few ways to carry something over, and each carries a sliver:</p>
+<p>Everything you've told Claude is in your Claude conversations: the projects, the people, the decisions, the times you corrected it. None of that is in ChatGPT. So when you try Astra, you either explain yourself all over again, or you ask it a toy question and go back to Claude.</p>
+<p>There are a few ways to carry some of it over, and each gets you a small part:</p>
 <ul>
-<li><strong>With a memory import tool,</strong> you get the short list of facts one assistant saved about you: a page of notes, not a year of conversations.</li>
-<li><strong>If you ask Claude to sum you up,</strong> the new model gets a compressed version of what Claude's memory already holds.</li>
-<li><strong>If you paste old chats into a new one,</strong> they fill a single conversation and are gone when it ends.</li>
-<li><strong>The data export</strong> has every conversation, but no assistant can use a zip file as memory, and none of them can import conversations into their own history.</li>
+<li><strong>With a memory import tool,</strong> you get the short list of facts one assistant saved about you: a page of notes, not your conversations.</li>
+<li><strong>If you ask Claude to sum you up,</strong> you get a compressed copy of what Claude's memory already holds.</li>
+<li><strong>If you paste old chats into a new one,</strong> they're gone when that conversation ends.</li>
+<li><strong>From the data export,</strong> you get every conversation in a zip file. You can't hand a zip file to an assistant as memory, and no provider lets you import conversations into its history.</li>
 </ul>
 
-<h2>Bring the conversations themselves</h2>
-<p>With Pyramid, an AI model reads your Claude history the way it happened, conversation by conversation, oldest first, and writes notes about what mattered, each dated when it was said. The last few weeks stay in detail, and the months before become the story of how things changed, the same shape Pyramid gives memory as you go. The original conversations are kept too, so when a detail matters, the assistant can look up exactly what was said.</p>
-<p>Then you connect ChatGPT and Claude to the same memory. Switching isn't a move anymore: you pick which model to talk to today, and either one can pick up where the other left off.</p>
+<h2>The last time you migrate</h2>
+<p>With Pyramid, you move your history once, into a memory that doesn't belong to any one assistant. An AI model reads your Claude conversations in the order they happened and writes dated notes about what mattered. The last few weeks stay in detail, and the months before become the story of how things changed. The original conversations are kept too, so the exact words are there when a detail matters.</p>
+<p>Then you connect ChatGPT and Claude to that memory. Pyramid is an MCP server, so you can do the same with Grok, Gemini or whatever comes out next month. From then on, switching means picking a model for the day. When everyone's talking about the next release, you can try it with everything you've built up, and go back if it isn't better.</p>
 
 <h2>1. Export your Claude history</h2>
-<p>In Claude, go to Settings, Privacy, Export data. Claude emails you a file that lists your download links. Keep that email open for the next step: each link works once.</p>
+<p>In Claude, go to Settings, Privacy, Export data. You'll get an email with a file that lists your download links. Keep it open for the next step, since each link works only once.</p>
 
 <h2>2. Upload it to Pyramid</h2>
-<p>Go to <a href="/import">pyramid.finereli.com/import</a> and sign in with Google. Upload the file from the email, and the page shows you which link to download: the conversations. Upload that zip, and you'll see what's in it before anything is sent: how many conversations, from when to when, and what fits. You can leave out any conversation.</p>
+<p>Go to <a href="/import">pyramid.finereli.com/import</a> and sign in with Google. Upload the file from the email, and you'll see which link to download: the conversations. Upload that zip. Before anything is sent, you'll see how many conversations it holds, from when to when, and which ones fit. You can leave out any conversation.</p>
 
 <h2>3. Wait for the email</h2>
-<p>It takes a while to get through a heavy user's year, so you can close the page; you'll get an email when your memory is ready. An import holds up to about 6 million characters, roughly a year of daily use. For a longer history, the import takes the most recent year.</p>
+<p>Importing a heavy user's history takes a while, so you can close the page. You'll get an email when your memory is ready. An import holds up to about 6 million characters, roughly a year of daily use. For a longer history, only the most recent part goes in.</p>
 
 <h2>4. Connect ChatGPT</h2>
 <p>On the web, go to <a href="https://chatgpt.com/plugins" rel="noopener">chatgpt.com/plugins</a>, select +, then Add custom MCP server. Name it Pyramid, paste the address, choose OAuth, and sign in with Google.</p>
 ${cmd(MCP)}
 <p>In Codex, run <code>${esc(`codex mcp add pyramid --url ${MCP}`)}</code>, then <code>codex mcp login pyramid</code>.</p>
 
-<h2>5. Talk to Astra, and go back whenever you like</h2>
-<p>Pick GPT-6.3 Astra, type @ and choose Pyramid, and ask about something you'd normally have to explain first. To keep Claude in the loop, add Pyramid to Claude too (Settings, Connectors, Add custom connector, same address). What you tell either one goes into the same memory, so you can use whichever suits the day, and try the next model the same way.</p>
+<h2>5. Try Astra, and go back whenever you like</h2>
+<p>Pick GPT-6.3 Astra, type @, choose Pyramid, and ask about something you'd normally have to explain first. Add Pyramid to Claude too (Settings, Connectors, Add custom connector, same address). Whatever you tell either one goes into the same memory, so you can use whichever suits the day.</p>
 
 <h2>What happens to your conversations</h2>
-<p>Your browser opens the export, and only the conversations you choose are sent to Pyramid. An AI model reads them to write the notes, under its provider's API terms, which don't allow training on them. The notes and the original conversations are encrypted with a key of your own, nothing else is kept, and you can delete it all whenever you want. The details are in the <a href="/privacy">privacy policy</a>.</p>
+<p>The export opens in your browser, and only the conversations you choose go to Pyramid. An AI model reads them to write the notes, under its provider's API terms, which don't allow training on them. The notes and the original conversations are encrypted with a key of your own. Nothing else is kept, and you can delete all of it whenever you want. The details are in the <a href="/privacy">privacy policy</a>.</p>
 `,
-    closing: { h: 'A memory that gets better the longer you use it, whichever model you use.', button: 'Bring your Claude history', href: '/import' },
+    closing: { h: 'Move your history once, then switch models as often as you like.', button: 'Bring your Claude history', href: '/import' },
     nav: [{ label: 'What Pyramid is', href: '/' }],
     topLink: CONTENT.topLink,
     footer: CONTENT.footer,
