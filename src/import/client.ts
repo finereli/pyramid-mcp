@@ -15,8 +15,8 @@ import { conversationsFromZip } from './unzip.js';
 import { manifestLinks, type ManifestLink } from './manifest.js';
 import { h, card, stats, meter, tags, muted, note, error, button, quiet, fmt, type Tone } from '../client/account-ui.js';
 
-interface Progress { state: 'none' | 'running' | 'paused' | 'done' | 'failed'; conversations: number; done: number; windows: number; windowsDone: number; notes: number; work?: { total: number; done: number }; active?: { ms: number; work: number; whole?: boolean }; mail?: boolean; from?: 'claude' | 'chatgpt'; reading?: number; topics?: Array<{ name: string; notes: number }>; error?: string; started?: number; finished?: number }
-interface ConnectStep { tab: string; how: string; code: string }
+interface Progress { state: 'none' | 'running' | 'paused' | 'done' | 'failed'; conversations: number; done: number; windows: number; windowsDone: number; notes: number; work?: { total: number; done: number }; active?: { ms: number; work: number; whole?: boolean }; mail?: boolean; from?: string; to?: string; reading?: number; topics?: Array<{ name: string; notes: number }>; error?: string; started?: number; finished?: number }
+interface ConnectStep { id: string; name: string; how: string; code: string }
 interface Status { signedIn: boolean; email?: string | null; allowed?: boolean; memory?: { notes: number; summaries: number }; import?: Progress; limits: ImportLimits; connect?: ConnectStep[]; mail?: boolean; error?: string }
 
 /** Characters read per second, from the first imports (about 6 million in an hour and a half). Rough, for the estimate before it starts. */
@@ -25,6 +25,12 @@ const CHARS_PER_SECOND = 1000;
 const TAIL_MS = 4 * 60_000;
 
 const app = document.getElementById('app')!;
+
+// Where they're moving from and to, when a switching guide sent them (/import?from=claude&to=chatgpt).
+// Kept for the visit, since signing in comes back to plain /import.
+const params = new URLSearchParams(location.search);
+for (const k of ['from', 'to'] as const) { const v = params.get(k); if (v) sessionStorage.setItem(`import-${k}`, v); }
+const move = { from: sessionStorage.getItem('import-from') ?? undefined, to: sessionStorage.getItem('import-to') ?? undefined };
 let status: Status;
 let polling = 0;
 
@@ -167,7 +173,7 @@ function summaryCard(who: string, all: ImportConversation[]): HTMLElement {
 async function start(go: HTMLButtonElement, plan: ImportConversation[]): Promise<void> {
   go.disabled = true;
   go.textContent = 'Sending...';
-  const r = await fetch('/import/api/start', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ conversations: plan }) });
+  const r = await fetch('/import/api/start', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ conversations: plan, ...move }) });
   const body = (await r.json().catch(() => ({}))) as { error?: string };
   if (!r.ok) {
     go.disabled = false;
@@ -222,15 +228,16 @@ function progressCard(prog: Progress, who: string): HTMLElement {
   return card({ title: 'Import', sub: who, pill: pills[prog.state], body });
 }
 
-/** Once it's done: add Pyramid to the new assistant (and the old one, if they like). */
+/** Once it's done: add Pyramid to the new assistant, and the old one if they like. The server puts the new one first. */
 function nextSteps(prog: Progress): Node[] {
-  const left = prog.from === 'claude' ? 'Claude' : prog.from === 'chatgpt' ? 'ChatGPT' : 'your old assistant';
-  // The new assistant first: whichever one they didn't come from.
-  const steps = [...(status.connect ?? [])].sort((a, b) => Number(a.tab === left) - Number(b.tab === left));
-  const out: Node[] = [
-    h('h3', { style: 'margin-top:8px' }, 'Next: add Pyramid to your new assistant'),
-    p(`It starts out knowing what you told ${left}. If you'd like to keep using ${left} too, add Pyramid there as well, and both will share one memory.`),
-  ];
+  const steps = status.connect ?? [];
+  const name = (id?: string) => steps.find((s) => s.id === id)?.name;
+  const to = name(prog.to), from = name(prog.from);
+  const left = from ?? 'your old assistant';
+  const out: Node[] = [h('h3', { style: 'margin-top:8px' }, `Next: add Pyramid to ${to ?? 'your new assistant'}`)];
+  out.push(p(to
+    ? `It starts out knowing what you told ${left}. If you'd like to keep using ${left} too, add Pyramid there as well (it's the last tab), and both will share one memory.`
+    : `It starts out knowing what you told ${left}. If you'd like to keep using ${left} too, add Pyramid there as well, and both will share one memory.`));
   if (!steps.length) return out;
   const panel = h('div');
   const tabs = h('div', { role: 'tablist' });
@@ -240,7 +247,7 @@ function nextSteps(prog: Progress): Node[] {
     const copy = h('button', { type: 'button', class: 'copy', on: () => { void navigator.clipboard?.writeText(st.code); copy.textContent = 'Copied'; } }, 'Copy');
     panel.replaceChildren(p(st.how), h('div', { class: 'copyrow' }, h('code', {}, st.code), copy));
   };
-  steps.forEach((st, i) => tabs.append(h('button', { type: 'button', class: 'tab', role: 'tab', on: () => show(i) }, st.tab)));
+  steps.forEach((st, i) => tabs.append(h('button', { type: 'button', class: 'tab', role: 'tab', on: () => show(i) }, st.name)));
   show(0);
   out.push(tabs, panel, muted('Then start a conversation and ask it what it knows about you.'));
   return out;

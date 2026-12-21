@@ -22,6 +22,7 @@ import type { ImportConversation } from './import/parse.js';
 import { IMPORT_SYSTEM, WINDOW_CHARS, parseNotes, windowPrompt, windows, type ImportMode, type ImportMemoryContext } from './import/steps.js';
 import { importModelCall, IMPORT_MODEL, type SecretBinding } from './import/llm.js';
 import { doneMail, failedMail, sendMail } from './import/email.js';
+import { assistantId, type AssistantId } from './import/assistants.js';
 import { handleMcpRequest } from './mcp.js';
 import { synthesize, looksLikeReasoning } from './synth.js';
 import { embed, embedOne, EMBEDDING_DIM } from './embeddings.js';
@@ -39,7 +40,9 @@ interface ImportState {
   errors: number;
   error?: string;
   /** Which export it came from, for the done email. */
-  from?: 'claude' | 'chatgpt';
+  from?: AssistantId;
+  /** The assistant they're moving to, when the switching guide said (import/assistants.ts). */
+  to?: AssistantId;
   /** Whether the done (or stopped) email went out. */
   mailed?: boolean;
   /** Time spent in steps that ran, and the characters they read: the rate for time left, with pauses left out. */
@@ -929,7 +932,7 @@ export class MemoryDO extends DurableObject<Env> {
    * v1 only imports into a memory with no summaries yet: notes dated months back would
    * otherwise land after summaries that already cover those months.
    */
-  async stageImport(plan: { replay: ImportConversation[]; digest: ImportConversation[] }, notify?: string): Promise<{ ok: true; conversations: number; windows: number } | { ok: false; error: string }> {
+  async stageImport(plan: { replay: ImportConversation[]; digest: ImportConversation[] }, notify?: string, move: { from?: AssistantId; to?: AssistantId } = {}): Promise<{ ok: true; conversations: number; windows: number } | { ok: false; error: string }> {
     this.v(); // throws if sealed and closed
     const st = this.importState();
     if (st && (st.state === 'running' || st.state === 'paused')) return { ok: false, error: 'An import is already running.' };
@@ -947,8 +950,10 @@ export class MemoryDO extends DurableObject<Env> {
       this.sql.exec('INSERT INTO import_queue (source, mode, ended_at, payload, windows) VALUES (?, ?, ?, ?, ?)',
         c.source, mode, c.endedAt, this.seal(JSON.stringify(c), 'import.conv'), n);
     }
-    const from = items[0]?.c.source === 'chatgpt' ? 'chatgpt' : items[0]?.c.source === 'claude' ? 'claude' : undefined;
-    this.setImportState({ state: 'running', conversations: items.length, windows: total, started: Date.now(), errors: 0, activeMs: 0, activeWork: 0, ...(from ? { from } : {}) });
+    // Where they're moving from: what the guide said, else the export it came from.
+    const from = move.from ?? assistantId(items[0]?.c.source);
+    const to = move.to;
+    this.setImportState({ state: 'running', conversations: items.length, windows: total, started: Date.now(), errors: 0, activeMs: 0, activeWork: 0, ...(from ? { from } : {}), ...(to ? { to } : {}) });
     this.deleteConfig('import_notify');
     if (notify) this.storeNotify(notify);
     this.setConfig('import_tokens', JSON.stringify({ in: 0, out: 0 }));
@@ -957,12 +962,12 @@ export class MemoryDO extends DurableObject<Env> {
   }
 
   /** Progress, for the import page. Counts only. */
-  importStatus(): { state: ImportState['state'] | 'none'; conversations: number; done: number; windows: number; windowsDone: number; notes: number; work?: { total: number; done: number }; active?: { ms: number; work: number; whole: boolean }; mail?: boolean; from?: 'claude' | 'chatgpt'; reading?: number; topics?: Array<{ name: string; notes: number }>; error?: string; tokens?: { in: number; out: number }; started?: number; finished?: number } {
+  importStatus(): { state: ImportState['state'] | 'none'; conversations: number; done: number; windows: number; windowsDone: number; notes: number; work?: { total: number; done: number }; active?: { ms: number; work: number; whole: boolean }; mail?: boolean; from?: AssistantId; to?: AssistantId; reading?: number; topics?: Array<{ name: string; notes: number }>; error?: string; tokens?: { in: number; out: number }; started?: number; finished?: number } {
     const st = this.importState();
     if (!st) return { state: 'none', conversations: 0, done: 0, windows: 0, windowsDone: 0, notes: 0 };
     const tokens = JSON.parse(this.getConfig('import_tokens') ?? '{"in":0,"out":0}') as { in: number; out: number };
     const q = this.importCounts();
-    return { state: st.state, conversations: st.conversations, done: q.done, windows: st.windows, windowsDone: q.wdone, notes: q.notes, work: { total: q.work, done: q.workDone }, active: { ms: st.activeMs ?? 0, work: st.activeWork ?? 0, whole: st.activeMs !== undefined && st.started > 0 && !st.partialTiming }, mail: this.getConfig('import_notify') !== undefined || !!st.mailed, from: st.from, ...this.importGlimpse(st), tokens, started: st.started, ...(st.finished ? { finished: st.finished } : {}), ...(st.error ? { error: st.error } : {}) };
+    return { state: st.state, conversations: st.conversations, done: q.done, windows: st.windows, windowsDone: q.wdone, notes: q.notes, work: { total: q.work, done: q.workDone }, active: { ms: st.activeMs ?? 0, work: st.activeWork ?? 0, whole: st.activeMs !== undefined && st.started > 0 && !st.partialTiming }, mail: this.getConfig('import_notify') !== undefined || !!st.mailed, from: st.from, to: st.to, ...this.importGlimpse(st), tokens, started: st.started, ...(st.finished ? { finished: st.finished } : {}), ...(st.error ? { error: st.error } : {}) };
   }
 
   /**
@@ -1073,7 +1078,7 @@ export class MemoryDO extends DurableObject<Env> {
     try {
       const raw = stored.startsWith('b:') ? Uint8Array.from(Buffer.from(stored.slice(2), 'base64')).buffer : stored.slice(2);
       const to = this.open(raw, 'import.email');
-      await sendMail(this.env.RESEND_API_KEY, to, st.state === 'done' ? doneMail(st.conversations, st.from ?? null) : failedMail(st.error ?? 'an unknown error'));
+      await sendMail(this.env.RESEND_API_KEY, to, st.state === 'done' ? doneMail(st.conversations, { from: st.from, to: st.to }) : failedMail(st.error ?? 'an unknown error'));
       console.log('[import] mailed', st.state);
     } catch (e) {
       console.error('[import] mail failed', String(e));

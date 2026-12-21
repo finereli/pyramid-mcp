@@ -45,7 +45,7 @@ const claudeToAstra: Guide = {
 <p>In Claude, go to Settings, Privacy, Export data. You'll get an email with a file that lists your download links. Keep it open for the next step, since each link works only once.</p>
 
 <h2>2. Upload it to Pyramid</h2>
-<p>Go to <a href="/import">pyramid.finereli.com/import</a> and sign in with Google. Upload the file from the email, and you'll see which link to download: the conversations. Upload that zip. Before anything is sent, you'll see how many conversations it holds, from when to when, and which ones fit. You can leave out any conversation.</p>
+<p>Go to <a href="/import?from=claude&amp;to=chatgpt">pyramid.finereli.com/import</a> and sign in with Google. Upload the file from the email, and you'll see which link to download: the conversations. Upload that zip. Before anything is sent, you'll see how many conversations it holds, from when to when, and whether they all fit.</p>
 
 <h2>3. Wait for the email</h2>
 <p>Importing a heavy user's history takes a while, so you can close the page. You'll get an email when your memory is ready. An import holds up to about 6 million characters, roughly a year of daily use. For a longer history, only the most recent part goes in.</p>
@@ -65,7 +65,7 @@ ${cmd(MCP)}
 <h2>What happens to your conversations</h2>
 <p>The export opens in your browser, and only the conversations you choose go to Pyramid. Claude Haiku 5.5 reads them to write the notes, through OpenRouter, and neither Anthropic nor OpenRouter trains on what's sent through their APIs. The notes and the original conversations are encrypted with a key of your own. Nothing else is kept, and you can delete all of it whenever you want. The details are in the <a href="/privacy">privacy policy</a>.</p>
 `,
-    closing: { h: 'Move your history once, then switch models as often as you like.', button: 'Bring your Claude history', href: '/import' },
+    closing: { h: 'Move your history once, then switch models as often as you like.', button: 'Bring your Claude history', href: '/import?from=claude&to=chatgpt' },
     nav: [{ label: 'What Pyramid is', href: '/' }],
     topLink: CONTENT.topLink,
     footer: CONTENT.footer,

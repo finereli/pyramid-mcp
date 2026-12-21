@@ -19,7 +19,8 @@
 import type { Env } from '../index.js';
 import { redeemWithKey } from '../login-key';
 import { rememberEmail } from '../stats.js';
-import { connectSteps, mailReady } from './email.js';
+import { mailReady } from './email.js';
+import { assistantId, connectSteps } from './assistants.js';
 import type { ImportConversation } from './parse.js';
 import { planImport, DEFAULT_LIMITS } from './select.js';
 import { importPageResponse } from './page.js';
@@ -151,7 +152,7 @@ export async function importHandler(request: Request, env: Env): Promise<Respons
     if ((await memory.unlock(s.key)) !== 'ok') return json({ error: 'wrong-key' }, 403);
     if (s.email && (await mailReady(env.RESEND_API_KEY))) await memory.notifyImport(s.email);
     const [usage, progress] = await Promise.all([memory.usage(), memory.importStatus()]);
-    return json({ signedIn: true, email: s.email ?? null, allowed: mayImport(env, s), memory: { notes: usage.notes, summaries: usage.summaries }, import: progress, limits: DEFAULT_LIMITS, connect: connectSteps(), mail: await mailReady(env.RESEND_API_KEY) });
+    return json({ signedIn: true, email: s.email ?? null, allowed: mayImport(env, s), memory: { notes: usage.notes, summaries: usage.summaries }, import: progress, limits: DEFAULT_LIMITS, connect: connectSteps({ from: progress.from, to: progress.to }), mail: await mailReady(env.RESEND_API_KEY) });
   }
 
   if (path === '/import/api/retry' && request.method === 'POST') {
@@ -173,7 +174,7 @@ export async function importHandler(request: Request, env: Env): Promise<Respons
     if (Number(request.headers.get('content-length') ?? 0) > MAX_BODY) return json({ error: 'That upload is too large.' }, 413);
     const text = await request.text();
     if (text.length > MAX_BODY) return json({ error: 'That upload is too large.' }, 413);
-    let body: { conversations?: unknown };
+    let body: { conversations?: unknown; from?: unknown; to?: unknown };
     try { body = JSON.parse(text) as typeof body; } catch { return json({ error: 'That upload is not valid JSON.' }, 400); }
     const list = Array.isArray(body.conversations) ? body.conversations.map(cleanConversation).filter((c): c is ImportConversation => c !== null) : [];
     if (!list.length) return json({ error: 'No conversations to import.' }, 400);
@@ -181,7 +182,7 @@ export async function importHandler(request: Request, env: Env): Promise<Respons
     const plan = planImport(list, DEFAULT_LIMITS);
     const memory = memoryOf(env, s.sub);
     if ((await memory.unlock(s.key)) !== 'ok') return json({ error: 'wrong-key' }, 403);
-    const r = await memory.stageImport({ replay: plan.replay, digest: plan.digest }, s.email);
+    const r = await memory.stageImport({ replay: plan.replay, digest: plan.digest }, s.email, { from: assistantId(body.from), to: assistantId(body.to) });
     if (!r.ok) return json({ error: r.error }, 409);
     console.log('import:start', { conversations: r.conversations, windows: r.windows, chars: plan.chars });
     return json(r);
