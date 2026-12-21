@@ -15,7 +15,7 @@ import { conversationsFromZip } from './unzip.js';
 import { manifestLinks, type ManifestLink } from './manifest.js';
 import { h, card, stats, meter, muted, note, error, button, quiet, fmt, type Tone } from '../client/account-ui.js';
 
-interface Progress { state: 'none' | 'running' | 'paused' | 'done' | 'failed'; conversations: number; done: number; windows: number; windowsDone: number; notes: number; work?: { total: number; done: number }; mail?: boolean; from?: 'claude' | 'chatgpt'; error?: string; started?: number; finished?: number }
+interface Progress { state: 'none' | 'running' | 'paused' | 'done' | 'failed'; conversations: number; done: number; windows: number; windowsDone: number; notes: number; work?: { total: number; done: number }; active?: { ms: number; work: number; whole?: boolean }; mail?: boolean; from?: 'claude' | 'chatgpt'; error?: string; started?: number; finished?: number }
 interface ConnectStep { tab: string; how: string; code: string }
 interface Status { signedIn: boolean; email?: string | null; allowed?: boolean; memory?: { notes: number; summaries: number }; import?: Progress; limits: ImportLimits; connect?: ConnectStep[]; mail?: boolean; error?: string }
 
@@ -107,7 +107,7 @@ function readyCard(who: string): HTMLElement {
       out.replaceChildren(
         p(conv.length
           ? "Open this link in the browser where you're signed in to Claude, and save the zip. It works only once."
-          : "I couldn't tell which link holds the conversations, so here are all of them. You need the one with \"conversations\" in its name. Each works only once."),
+          : "It isn't clear which link holds the conversations, so here are all of them. You need the one with \"conversations\" in its name. Each works only once."),
         h('ul', {}, ...(conv.length ? conv : links).map((l) => h('li', {}, a(l.url, l.name, true)))),
       );
     });
@@ -129,7 +129,7 @@ function readyCard(who: string): HTMLElement {
         const text = await conversationsFromZip(f);
         if (!text) throw new Error("That zip has no conversations.json in it. From Claude, it's the zip whose name starts with conversations.");
         const all = parseExport(JSON.parse(text));
-        if (!all.length) throw new Error("I couldn't find any conversations in that file. If it's a Claude or ChatGPT export, tell me on X and I'll look at why.");
+        if (!all.length) throw new Error("No conversations were found in that file. If it's a Claude or ChatGPT export, tell me on X and I'll look at why.");
         // The card becomes the summary: what goes in, what happens to it, and the button.
         c.replaceWith(summaryCard(who, all));
       } catch (e) {
@@ -154,7 +154,7 @@ function summaryCard(who: string, all: ImportConversation[]): HTMLElement {
         ? ` ${fmt(plan.skipped.conversations)} older conversations don't fit in one import (up to ${fmt(status.limits.maxChars)} characters), so they're left out.`
         : ' All of it fits.'),
       p(`It takes about ${span((plan.chars / CHARS_PER_SECOND) * 1000 + TAIL_MS)}. You can close the page while it runs`,
-        status.mail ? `, and I'll email you at ${who} when it's done.` : ' and come back to check on it.'),
+        status.mail ? `, and an email will be sent to ${who} when it's done.` : ' and come back to check on it.'),
       note("Only the text of these conversations goes to Pyramid. Claude Haiku 5.5 reads them to write the notes, through OpenRouter, and neither Anthropic nor OpenRouter trains on what's sent through their APIs. The notes and the original conversations are encrypted with a key of your own. More in the ", a('/privacy', 'privacy policy'), '.'),
       h('div', {}, go),
     ],
@@ -181,7 +181,9 @@ function progressCard(prog: Progress, who: string): HTMLElement {
   const elapsed = prog.started ? (prog.finished ?? Date.now()) - prog.started : 0;
   const body: Array<Node | null> = [];
   if (prog.state === 'done') {
-    body.push(stats([['Conversations', fmt(prog.conversations)], ['Took', elapsed ? span(elapsed, true) : '-']]));
+    // Time spent working, without pauses; an import from before that was counted shows the clock time.
+    const took = prog.active?.whole && prog.active.ms ? prog.active.ms : elapsed;
+    body.push(stats([['Conversations', fmt(prog.conversations)], ['Took', took ? span(took, true) : '-']]));
     body.push(...nextSteps(prog));
   } else if (prog.state === 'failed') {
     body.push(error(`It stopped partway through: ${prog.error ?? 'an unknown error'}.`));
@@ -189,12 +191,14 @@ function progressCard(prog: Progress, who: string): HTMLElement {
     const again = button('Pick up where it stopped', () => void retry(again));
     body.push(h('div', {}, again));
   } else {
-    // The estimate goes by characters read so far, since the oldest conversations are read in larger parts.
+    // The estimate goes by characters read, since the oldest conversations are read in larger parts,
+    // and by time spent reading, so a pause (the import waits while the memory is locked) doesn't count.
+    const active = prog.active ?? { ms: 0, work: 0 };
     let left: string, around: string | null = null;
     if (work.done >= work.total) left = 'a few minutes';
-    else if (elapsed < 90_000 || work.done === 0) left = 'working it out';
+    else if (active.ms < 60_000 || active.work === 0) left = 'working it out';
     else {
-      const ms = (elapsed / work.done) * (work.total - work.done) + TAIL_MS;
+      const ms = (active.ms / active.work) * (work.total - work.done) + TAIL_MS;
       left = `~${span(ms, true)}`;
       around = at(Date.now() + ms);
     }
@@ -204,7 +208,7 @@ function progressCard(prog: Progress, who: string): HTMLElement {
     else {
       const when = around ? `It should be done around ${around}. ` : work.done >= work.total ? 'Every conversation is read; the last summaries are being written. ' : '';
       body.push(muted(when, prog.mail
-        ? `You can close this page: I'll email you at ${who} when it's done, with how to connect your assistants.`
+        ? `You can close this page. An email will be sent to ${who} when it's done, with how to connect your assistants.`
         : 'You can close this page and come back to check on it.'));
     }
     polling = window.setTimeout(() => void load(), 8000);

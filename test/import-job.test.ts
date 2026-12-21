@@ -26,6 +26,8 @@ describe('import job', () => {
     await finish(stub);
     const st = await stub.importStatus();
     expect(st.state).toBe('done');
+    expect(st.active?.work).toBeGreaterThan(0); // timed by the steps that ran, so pauses don't count
+    expect(st.active?.whole).toBe(true);
     expect(st.notes).toBe(0); // done rows are cleared when the import finishes
     const model = (await stub.listModels()).find((m) => m.name === 'imported-topic');
     expect(model).toBeTruthy();

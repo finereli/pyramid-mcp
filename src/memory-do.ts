@@ -42,6 +42,11 @@ interface ImportState {
   from?: 'claude' | 'chatgpt';
   /** Whether the done (or stopped) email went out. */
   mailed?: boolean;
+  /** Time spent in steps that ran, and the characters they read: the rate for time left, with pauses left out. */
+  activeMs?: number;
+  activeWork?: number;
+  /** Set when timing began partway through (an import staged before it was counted). */
+  partialTiming?: boolean;
 }
 type Field = 'obs.text' | 'sum.text' | 'model.desc' | 'portrait.text' | 'portrait.why' | 'obs.vec' | 'sum.vec' | 'import.conv' | 'import.earlier' | 'import.chunk' | 'import.vec' | 'import.email';
 const NAME = 'model.name';
@@ -943,7 +948,7 @@ export class MemoryDO extends DurableObject<Env> {
         c.source, mode, c.endedAt, this.seal(JSON.stringify(c), 'import.conv'), n);
     }
     const from = items[0]?.c.source === 'chatgpt' ? 'chatgpt' : items[0]?.c.source === 'claude' ? 'claude' : undefined;
-    this.setImportState({ state: 'running', conversations: items.length, windows: total, started: Date.now(), errors: 0, ...(from ? { from } : {}) });
+    this.setImportState({ state: 'running', conversations: items.length, windows: total, started: Date.now(), errors: 0, activeMs: 0, activeWork: 0, ...(from ? { from } : {}) });
     this.deleteConfig('import_notify');
     if (notify) this.storeNotify(notify);
     this.setConfig('import_tokens', JSON.stringify({ in: 0, out: 0 }));
@@ -952,16 +957,20 @@ export class MemoryDO extends DurableObject<Env> {
   }
 
   /** Progress, for the import page. Counts only. */
-  importStatus(): { state: ImportState['state'] | 'none'; conversations: number; done: number; windows: number; windowsDone: number; notes: number; work?: { total: number; done: number }; mail?: boolean; from?: 'claude' | 'chatgpt'; error?: string; tokens?: { in: number; out: number }; started?: number; finished?: number } {
+  importStatus(): { state: ImportState['state'] | 'none'; conversations: number; done: number; windows: number; windowsDone: number; notes: number; work?: { total: number; done: number }; active?: { ms: number; work: number; whole: boolean }; mail?: boolean; from?: 'claude' | 'chatgpt'; error?: string; tokens?: { in: number; out: number }; started?: number; finished?: number } {
     const st = this.importState();
     if (!st) return { state: 'none', conversations: 0, done: 0, windows: 0, windowsDone: 0, notes: 0 };
     const tokens = JSON.parse(this.getConfig('import_tokens') ?? '{"in":0,"out":0}') as { in: number; out: number };
-    const q = this.sql.exec<{ done: number; wdone: number; notes: number; work: number; workDone: number }>(
+    const q = this.importCounts();
+    return { state: st.state, conversations: st.conversations, done: q.done, windows: st.windows, windowsDone: q.wdone, notes: q.notes, work: { total: q.work, done: q.workDone }, active: { ms: st.activeMs ?? 0, work: st.activeWork ?? 0, whole: st.activeMs !== undefined && st.started > 0 && !st.partialTiming }, mail: this.getConfig('import_notify') !== undefined || !!st.mailed, from: st.from, tokens, started: st.started, ...(st.finished ? { finished: st.finished } : {}), ...(st.error ? { error: st.error } : {}) };
+  }
+
+  private importCounts(): { done: number; wdone: number; notes: number; work: number; workDone: number } {
+    return this.sql.exec<{ done: number; wdone: number; notes: number; work: number; workDone: number }>(
       `SELECT COALESCE(SUM(done), 0) AS done, COALESCE(SUM(next_window), 0) AS wdone, COALESCE(SUM(notes), 0) AS notes,
         COALESCE(SUM(windows * CASE mode WHEN 'digest' THEN ? ELSE ? END), 0) AS work,
         COALESCE(SUM(MIN(next_window, windows) * CASE mode WHEN 'digest' THEN ? ELSE ? END), 0) AS workDone FROM import_queue`,
       WINDOW_CHARS.digest, WINDOW_CHARS.replay, WINDOW_CHARS.digest, WINDOW_CHARS.replay).one();
-    return { state: st.state, conversations: st.conversations, done: q.done, windows: st.windows, windowsDone: q.wdone, notes: q.notes, work: { total: q.work, done: q.workDone }, mail: this.getConfig('import_notify') !== undefined || !!st.mailed, from: st.from, tokens, started: st.started, ...(st.finished ? { finished: st.finished } : {}), ...(st.error ? { error: st.error } : {}) };
   }
 
   /** The address for the done email, sealed like everything else; erased once it's sent. */
@@ -1003,8 +1012,11 @@ export class MemoryDO extends DurableObject<Env> {
     // The job keeps the vault open while it runs (in memory only, as during a request).
     if (this.vault) this.vaultUntil = Date.now() + VAULT_TTL_MS;
     let more = false;
+    const t0 = Date.now(), w0 = this.importCounts().workDone;
+    if (st.activeMs === undefined) st.partialTiming = true;
     try {
       more = await this.importStep();
+      st.activeWork = (st.activeWork ?? 0) + (this.importCounts().workDone - w0);
       if (!more) {
         // Every conversation is in: finish the summaries, a few calls per alarm.
         const r = await this.advanceAll({ maxCalls: 6 });
@@ -1012,6 +1024,8 @@ export class MemoryDO extends DurableObject<Env> {
         more = r.remaining;
         if (!more) { st.state = 'done'; st.finished = Date.now(); this.sql.exec('DELETE FROM import_queue WHERE done = 1'); }
       }
+      // Counted after the last summaries too, so "Took" is the time it spent working.
+      st.activeMs = (st.activeMs ?? 0) + (Date.now() - t0);
       st.errors = 0;
     } catch (e) {
       if (e instanceof LockedError) { st.state = 'paused'; this.setImportState(st); return; }
