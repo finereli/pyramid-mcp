@@ -68,3 +68,23 @@ describe('recall falls back on imported conversations', () => {
     expect(hits[0]?.text).toContain('Ilse');
   });
 });
+
+describe('import into a sealed memory', () => {
+  it('runs past the first summaries (their topic names are sealed too)', async () => {
+    const stub = env.MEMORY_DO.get(env.MEMORY_DO.idFromName('import-sealed-' + crypto.randomUUID()));
+    const key = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    expect(await stub.unlock(key)).toBe('ok');
+    await stub.enableStubSynthesis();
+    const convs = Array.from({ length: 40 }, (_, i) => conv(`s${i}`, i, `Day ${i}: we talked about the Lisbon trip with Maya, and the rye starter.`));
+    await stub.stageImport({ digest: convs.slice(0, 20), replay: convs.slice(20) }, 'someone@example.com');
+    const until = Date.now() + 30_000;
+    while ((await stub.importStatus()).state === 'running' && Date.now() < until) {
+      await stub.unlock(key);
+      await runDurableObjectAlarm(stub);
+    }
+    const st = await stub.importStatus();
+    expect(st.error).toBeUndefined();
+    expect(st.state).toBe('done');
+    expect((await stub.usage()).summaries).toBeGreaterThan(0);
+  });
+});

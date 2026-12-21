@@ -21,6 +21,7 @@ import { countSignup, type StatsEnv } from './stats.js';
 import type { ImportConversation } from './import/parse.js';
 import { IMPORT_SYSTEM, WINDOW_CHARS, parseNotes, windowPrompt, windows, type ImportMode, type ImportMemoryContext } from './import/steps.js';
 import { importModelCall, IMPORT_MODEL, type SecretBinding } from './import/llm.js';
+import { doneMail, failedMail, sendMail } from './import/email.js';
 import { handleMcpRequest } from './mcp.js';
 import { synthesize, looksLikeReasoning } from './synth.js';
 import { embed, embedOne, EMBEDDING_DIM } from './embeddings.js';
@@ -37,8 +38,12 @@ interface ImportState {
   finished?: number;
   errors: number;
   error?: string;
+  /** Which export it came from, for the done email. */
+  from?: 'claude' | 'chatgpt';
+  /** Whether the done (or stopped) email went out. */
+  mailed?: boolean;
 }
-type Field = 'obs.text' | 'sum.text' | 'model.desc' | 'portrait.text' | 'portrait.why' | 'obs.vec' | 'sum.vec' | 'import.conv' | 'import.earlier' | 'import.chunk' | 'import.vec';
+type Field = 'obs.text' | 'sum.text' | 'model.desc' | 'portrait.text' | 'portrait.why' | 'obs.vec' | 'sum.vec' | 'import.conv' | 'import.earlier' | 'import.chunk' | 'import.vec' | 'import.email';
 const NAME = 'model.name';
 import { recoveryKeyId } from './recovery';
 import { DUMP_TABLES, importable, insertStatement, splitStatements } from './dump.js';
@@ -74,6 +79,8 @@ export interface Env {
   STATS_DO?: StatsEnv['STATS_DO'];
   /** OpenRouter, from the account's Secrets Store: the model that writes imported notes (import/llm.ts). */
   OPENROUTER_API_KEY?: SecretBinding;
+  /** Resend, from the Secrets Store: the email when an import is done (import/email.ts). */
+  RESEND_API_KEY?: SecretBinding;
 }
 
 /** The self model's description; each agent gets its own self model (see agents.ts). */
@@ -666,6 +673,10 @@ export class MemoryDO extends DurableObject<Env> {
     return row?.value;
   }
 
+  private deleteConfig(key: string): void {
+    this.sql.exec('DELETE FROM config WHERE key = ?', key);
+  }
+
   private setConfig(key: string, value: string): void {
     this.sql.exec('INSERT INTO config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, value);
   }
@@ -913,7 +924,7 @@ export class MemoryDO extends DurableObject<Env> {
    * v1 only imports into a memory with no summaries yet: notes dated months back would
    * otherwise land after summaries that already cover those months.
    */
-  async stageImport(plan: { replay: ImportConversation[]; digest: ImportConversation[] }): Promise<{ ok: true; conversations: number; windows: number } | { ok: false; error: string }> {
+  async stageImport(plan: { replay: ImportConversation[]; digest: ImportConversation[] }, notify?: string): Promise<{ ok: true; conversations: number; windows: number } | { ok: false; error: string }> {
     this.v(); // throws if sealed and closed
     const st = this.importState();
     if (st && (st.state === 'running' || st.state === 'paused')) return { ok: false, error: 'An import is already running.' };
@@ -931,19 +942,40 @@ export class MemoryDO extends DurableObject<Env> {
       this.sql.exec('INSERT INTO import_queue (source, mode, ended_at, payload, windows) VALUES (?, ?, ?, ?, ?)',
         c.source, mode, c.endedAt, this.seal(JSON.stringify(c), 'import.conv'), n);
     }
-    this.setImportState({ state: 'running', conversations: items.length, windows: total, started: Date.now(), errors: 0 });
+    const from = items[0]?.c.source === 'chatgpt' ? 'chatgpt' : items[0]?.c.source === 'claude' ? 'claude' : undefined;
+    this.setImportState({ state: 'running', conversations: items.length, windows: total, started: Date.now(), errors: 0, ...(from ? { from } : {}) });
+    // The address for the done email, sealed like everything else; erased once it's sent.
+    if (notify) {
+      const sealed = this.seal(notify, 'import.email');
+      this.setConfig('import_notify', typeof sealed === 'string' ? `p:${sealed}` : `b:${Buffer.from(sealed).toString('base64')}`);
+    } else this.deleteConfig('import_notify');
     this.setConfig('import_tokens', JSON.stringify({ in: 0, out: 0 }));
     await this.ctx.storage.setAlarm(Date.now() + 100);
     return { ok: true, conversations: items.length, windows: total };
   }
 
   /** Progress, for the import page. Counts only. */
-  importStatus(): { state: ImportState['state'] | 'none'; conversations: number; done: number; windows: number; windowsDone: number; notes: number; error?: string; tokens?: { in: number; out: number }; started?: number; finished?: number } {
+  importStatus(): { state: ImportState['state'] | 'none'; conversations: number; done: number; windows: number; windowsDone: number; notes: number; work?: { total: number; done: number }; mail?: boolean; from?: 'claude' | 'chatgpt'; error?: string; tokens?: { in: number; out: number }; started?: number; finished?: number } {
     const st = this.importState();
     if (!st) return { state: 'none', conversations: 0, done: 0, windows: 0, windowsDone: 0, notes: 0 };
     const tokens = JSON.parse(this.getConfig('import_tokens') ?? '{"in":0,"out":0}') as { in: number; out: number };
-    const q = this.sql.exec<{ done: number; wdone: number; notes: number }>('SELECT COALESCE(SUM(done), 0) AS done, COALESCE(SUM(next_window), 0) AS wdone, COALESCE(SUM(notes), 0) AS notes FROM import_queue').one();
-    return { state: st.state, conversations: st.conversations, done: q.done, windows: st.windows, windowsDone: q.wdone, notes: q.notes, tokens, started: st.started, ...(st.finished ? { finished: st.finished } : {}), ...(st.error ? { error: st.error } : {}) };
+    const q = this.sql.exec<{ done: number; wdone: number; notes: number; work: number; workDone: number }>(
+      `SELECT COALESCE(SUM(done), 0) AS done, COALESCE(SUM(next_window), 0) AS wdone, COALESCE(SUM(notes), 0) AS notes,
+        COALESCE(SUM(windows * CASE mode WHEN 'digest' THEN ? ELSE ? END), 0) AS work,
+        COALESCE(SUM(MIN(next_window, windows) * CASE mode WHEN 'digest' THEN ? ELSE ? END), 0) AS workDone FROM import_queue`,
+      WINDOW_CHARS.digest, WINDOW_CHARS.replay, WINDOW_CHARS.digest, WINDOW_CHARS.replay).one();
+    return { state: st.state, conversations: st.conversations, done: q.done, windows: st.windows, windowsDone: q.wdone, notes: q.notes, work: { total: q.work, done: q.workDone }, mail: this.getConfig('import_notify') !== undefined || !!st.mailed, from: st.from, tokens, started: st.started, ...(st.finished ? { finished: st.finished } : {}), ...(st.error ? { error: st.error } : {}) };
+  }
+
+  /** Start a stopped import again from where it stopped (the person asked, from the import page). */
+  async retryImport(): Promise<{ ok: boolean }> {
+    this.v();
+    const st = this.importState();
+    if (st?.state !== 'failed') return { ok: false };
+    st.state = 'running'; st.errors = 0; delete st.error; st.mailed = false;
+    this.setImportState(st);
+    await this.ctx.storage.setAlarm(Date.now() + 100);
+    return { ok: true };
   }
 
   /** Resume a paused import once the vault is open again. */
@@ -977,8 +1009,26 @@ export class MemoryDO extends DurableObject<Env> {
       if (st.errors >= 5) { st.state = 'failed'; st.error = String(e).slice(0, 300); }
       more = st.state === 'running';
     }
+    if ((st.state === 'done' || st.state === 'failed') && !st.mailed) await this.mailImport(st);
     this.setImportState(st);
     if (more && st.state === 'running') await this.ctx.storage.setAlarm(Date.now() + (st.errors ? 5000 * st.errors : 50));
+  }
+
+  /** Email the person that the import is done (or stopped), once, then forget the address. */
+  private async mailImport(st: ImportState): Promise<void> {
+    st.mailed = true;
+    const stored = this.getConfig('import_notify');
+    // Kept after a stop, so a retry can still say when it's done.
+    if (st.state === 'done') this.deleteConfig('import_notify');
+    if (!stored || !this.env.RESEND_API_KEY) return;
+    try {
+      const raw = stored.startsWith('b:') ? Uint8Array.from(Buffer.from(stored.slice(2), 'base64')).buffer : stored.slice(2);
+      const to = this.open(raw, 'import.email');
+      await sendMail(this.env.RESEND_API_KEY, to, st.state === 'done' ? doneMail(st.conversations, st.from ?? null) : failedMail(st.error ?? 'an unknown error'));
+      console.log('[import] mailed', st.state);
+    } catch (e) {
+      console.error('[import] mail failed', String(e));
+    }
   }
 
   /** Turn the next window of the next conversation into dated notes. False when the queue is empty. */
@@ -1035,10 +1085,12 @@ export class MemoryDO extends DurableObject<Env> {
       .map((r) => ({ at: r.timestamp, text: this.open(r.text, 'obs.text') }))
       .filter((n) => !skip.has(n.text)).slice(0, 25).reverse()
       .map((n) => ({ at: n.at, text: n.text.length > 400 ? n.text.slice(0, 400) + '...' : n.text }));
-    const summaries = (this.sql.exec<{ name: string; text: ArrayBuffer | string; end_timestamp: number }>(
+    // Names are sealed in a sealed memory, like the text: open both.
+    const summaries = (this.sql.exec<{ name: ArrayBuffer | string; text: ArrayBuffer | string; end_timestamp: number }>(
       `SELECT m.name AS name, s.text AS text, s.end_timestamp AS end_timestamp FROM summaries s JOIN models m ON m.id = s.model_id
        WHERE s.id = (SELECT s2.id FROM summaries s2 WHERE s2.model_id = s.model_id ORDER BY s2.end_timestamp DESC, s2.tier DESC LIMIT 1)
        ORDER BY s.end_timestamp DESC LIMIT 12`).toArray())
+      .map((r) => ({ ...r, name: this.openName(r.name) }))
       .filter((r) => !isSelfModel(r.name))
       .map((r) => { const t = this.open(r.text, 'sum.text'); return { model: r.name, end: r.end_timestamp, text: t.length > 800 ? t.slice(0, 800) + '...' : t }; });
     return { summaries, recent };

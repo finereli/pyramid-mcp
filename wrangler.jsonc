@@ -57,7 +57,8 @@
   // The key lives in the account's Secrets Store; find the store with
   // `wrangler secrets-store store list --remote`.
   "secrets_store_secrets": [
-    { "binding": "OPENROUTER_API_KEY", "store_id": "7ba59b34686647f9919d85e570d385ca", "secret_name": "OPENROUTER_API_KEY" }
+    { "binding": "OPENROUTER_API_KEY", "store_id": "7ba59b34686647f9919d85e570d385ca", "secret_name": "OPENROUTER_API_KEY" },
+    { "binding": "RESEND_API_KEY", "store_id": "7ba59b34686647f9919d85e570d385ca", "secret_name": "RESEND_API_KEY" }
   ]
 
   // Secrets (set via `wrangler secret put`; never commit): ADMIN_TOKEN, ALERT_TO.

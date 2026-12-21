@@ -55,6 +55,8 @@ export interface Env {
   /** "true" opens the import page to everyone; until then only the Google ids or sign-in emails in IMPORT_ALLOW (a secret, comma-separated) can import. */
   IMPORT_OPEN?: string;
   IMPORT_ALLOW?: string;
+  /** Resend, from the Secrets Store: the email when an import is done (import/email.ts). */
+  RESEND_API_KEY?: { get(): Promise<string> };
 }
 
 // Single-user server — no reason to force a monthly re-auth. The library's

@@ -19,6 +19,7 @@
 import type { Env } from '../index.js';
 import { redeemWithKey } from '../login-key';
 import { rememberEmail } from '../stats.js';
+import { connectSteps, mailReady } from './email.js';
 import type { ImportConversation } from './parse.js';
 import { planImport, DEFAULT_LIMITS } from './select.js';
 import { importPageResponse } from './page.js';
@@ -149,7 +150,17 @@ export async function importHandler(request: Request, env: Env): Promise<Respons
     // Reopening the memory also picks up an import that paused when it restarted.
     if ((await memory.unlock(s.key)) !== 'ok') return json({ error: 'wrong-key' }, 403);
     const [usage, progress] = await Promise.all([memory.usage(), memory.importStatus()]);
-    return json({ signedIn: true, email: s.email ?? null, allowed: mayImport(env, s), memory: { notes: usage.notes, summaries: usage.summaries }, import: progress, limits: DEFAULT_LIMITS });
+    return json({ signedIn: true, email: s.email ?? null, allowed: mayImport(env, s), memory: { notes: usage.notes, summaries: usage.summaries }, import: progress, limits: DEFAULT_LIMITS, connect: connectSteps(), mail: await mailReady(env.RESEND_API_KEY) });
+  }
+
+  if (path === '/import/api/retry' && request.method === 'POST') {
+    if (!(request.headers.get('content-type') ?? '').startsWith('application/json')) return json({ error: 'Send JSON.' }, 415);
+    const s = await readSession(env, request);
+    if (!s) return json({ error: 'Sign in first.' }, 401);
+    const memory = memoryOf(env, s.sub);
+    if ((await memory.unlock(s.key)) !== 'ok') return json({ error: 'wrong-key' }, 403);
+    const r = await memory.retryImport();
+    return r.ok ? json(r) : json({ error: "There's no stopped import to pick up." }, 409);
   }
 
   if (path === '/import/api/start' && request.method === 'POST') {
@@ -169,7 +180,7 @@ export async function importHandler(request: Request, env: Env): Promise<Respons
     const plan = planImport(list, DEFAULT_LIMITS);
     const memory = memoryOf(env, s.sub);
     if ((await memory.unlock(s.key)) !== 'ok') return json({ error: 'wrong-key' }, 403);
-    const r = await memory.stageImport({ replay: plan.replay, digest: plan.digest });
+    const r = await memory.stageImport({ replay: plan.replay, digest: plan.digest }, s.email);
     if (!r.ok) return json({ error: r.error }, 409);
     console.log('import:start', { conversations: r.conversations, windows: r.windows, chars: plan.chars });
     return json(r);

@@ -15,8 +15,14 @@ import { conversationsFromZip } from './unzip.js';
 import { manifestLinks, type ManifestLink } from './manifest.js';
 import { h, card, stats, meter, muted, note, error, button, quiet, fmt, type Tone } from '../client/account-ui.js';
 
-interface Progress { state: 'none' | 'running' | 'paused' | 'done' | 'failed'; conversations: number; done: number; windows: number; windowsDone: number; notes: number; error?: string; started?: number; finished?: number }
-interface Status { signedIn: boolean; email?: string | null; allowed?: boolean; memory?: { notes: number; summaries: number }; import?: Progress; limits: ImportLimits; error?: string }
+interface Progress { state: 'none' | 'running' | 'paused' | 'done' | 'failed'; conversations: number; done: number; windows: number; windowsDone: number; notes: number; work?: { total: number; done: number }; mail?: boolean; from?: 'claude' | 'chatgpt'; error?: string; started?: number; finished?: number }
+interface ConnectStep { tab: string; how: string; code: string }
+interface Status { signedIn: boolean; email?: string | null; allowed?: boolean; memory?: { notes: number; summaries: number }; import?: Progress; limits: ImportLimits; connect?: ConnectStep[]; mail?: boolean; error?: string }
+
+/** Characters read per second, from the first imports (about 6 million in an hour and a half). Rough, for the estimate before it starts. */
+const CHARS_PER_SECOND = 1000;
+/** Time for the last summaries once every conversation is read. */
+const TAIL_MS = 4 * 60_000;
 
 const app = document.getElementById('app')!;
 let status: Status;
@@ -25,6 +31,19 @@ let polling = 0;
 const a = (href: string, text: string, blank = false) => h('a', blank ? { href, target: '_blank', rel: 'noopener' } : { href }, text);
 const p = (...kids: Array<Node | string>) => h('p', {}, ...kids);
 const x = () => a('https://x.com/finereli', '@finereli', true);
+/** "40 minutes", "1 hour 20 minutes", rounded to what's worth saying. */
+function span(ms: number, short = false): string {
+  const min = Math.max(1, Math.round(ms / 60_000 / (ms > 20 * 60_000 ? 5 : 1)) * (ms > 20 * 60_000 ? 5 : 1));
+  const hr = Math.floor(min / 60), rest = min % 60;
+  if (short) return hr ? `${hr} hr${rest ? ` ${rest} min` : ''}` : `${min} min`;
+  if (min < 60) return `${min} minute${min === 1 ? '' : 's'}`;
+  return `${hr} hour${hr === 1 ? '' : 's'}${rest ? ` ${rest} minutes` : ''}`;
+}
+/** "4:10 PM", or "Tuesday 4:10 PM" when it isn't today. */
+function at(t: number): string {
+  const d = new Date(t), time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString(undefined, { weekday: 'long' })} ${time}`;
+}
 const day = (t: number) => new Date(t).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 
 async function load(): Promise<void> {
@@ -134,6 +153,8 @@ function summaryCard(who: string, all: ImportConversation[]): HTMLElement {
       muted(`${fmt(plan.chars)} characters.`, plan.skipped.conversations
         ? ` ${fmt(plan.skipped.conversations)} older conversations don't fit in one import (up to ${fmt(status.limits.maxChars)} characters), so they're left out.`
         : ' All of it fits.'),
+      p(`It takes about ${span((plan.chars / CHARS_PER_SECOND) * 1000 + TAIL_MS)}. You can close the page while it runs`,
+        status.mail ? `, and I'll email you at ${who} when it's done.` : ' and come back to check on it.'),
       note("Only the text of these conversations goes to Pyramid. Claude Haiku 5.5 reads them to write the notes, through OpenRouter, and neither Anthropic nor OpenRouter trains on what's sent through their APIs. The notes and the original conversations are encrypted with a key of your own. More in the ", a('/privacy', 'privacy policy'), '.'),
       h('div', {}, go),
     ],
@@ -155,25 +176,76 @@ async function start(go: HTMLButtonElement, plan: ImportConversation[]): Promise
 }
 
 function progressCard(prog: Progress, who: string): HTMLElement {
-  const pct = prog.windows ? Math.round((100 * prog.windowsDone) / prog.windows) : 0;
   const pills: Record<Progress['state'], [string, Tone]> = { none: ['Ready', 'ok'], running: ['Importing', 'busy'], paused: ['Paused', 'warn'], done: ['Done', 'ok'], failed: ['Stopped', 'warn'] };
-  const minutes = prog.started ? Math.max(1, Math.round(((prog.finished ?? Date.now()) - prog.started) / 60000)) : null;
+  const work = prog.work ?? { total: prog.windows, done: prog.windowsDone };
+  const elapsed = prog.started ? (prog.finished ?? Date.now()) - prog.started : 0;
   const body: Array<Node | null> = [];
   if (prog.state === 'done') {
-    body.push(stats([['Conversations', fmt(prog.conversations)], ['Took', minutes ? `${fmt(minutes)} min` : '-']]));
-    body.push(p('Your memory is ready. Connect an assistant to it with the steps on the ', a('/', 'front page'), ', and start talking.'));
+    body.push(stats([['Conversations', fmt(prog.conversations)], ['Took', elapsed ? span(elapsed, true) : '-']]));
+    body.push(...nextSteps(prog));
   } else if (prog.state === 'failed') {
-    body.push(error(`Something went wrong partway through: ${prog.error ?? 'an unknown error'}.`));
-    body.push(p("Tell me on X (", x(), ") and I'll look at it."));
+    body.push(error(`It stopped partway through: ${prog.error ?? 'an unknown error'}.`));
+    body.push(p("The notes it wrote so far are kept. You can pick up from where it stopped, and if it stops again, tell me on X (", x(), ")."));
+    const again = button('Pick up where it stopped', () => void retry(again));
+    body.push(h('div', {}, again));
   } else {
-    body.push(stats([['Read', `${fmt(prog.done)} of ${fmt(prog.conversations)}`], ['Notes so far', fmt(prog.notes)], ['Running', minutes ? `${fmt(minutes)} min` : '-']]));
-    body.push(meter(prog.windows ? pct : null));
-    body.push(muted(prog.state === 'paused'
-      ? "The import paused. It picks up again now that you're back on this page."
-      : 'You can close this page and come back to check on it. Once every conversation is read, the summaries get built, which takes a little longer.'));
+    // The estimate goes by characters read so far, since the oldest conversations are read in larger parts.
+    let left: string, around: string | null = null;
+    if (work.done >= work.total) left = 'a few minutes';
+    else if (elapsed < 90_000 || work.done === 0) left = 'working it out';
+    else {
+      const ms = (elapsed / work.done) * (work.total - work.done) + TAIL_MS;
+      left = `~${span(ms, true)}`;
+      around = at(Date.now() + ms);
+    }
+    body.push(stats([['Read', `${fmt(prog.done)} of ${fmt(prog.conversations)}`], ['Notes so far', fmt(prog.notes)], ['Time left', left]]));
+    body.push(meter(work.total ? Math.round((100 * work.done) / work.total) : null));
+    if (prog.state === 'paused') body.push(muted("The import paused. It picks up again now that you're back on this page."));
+    else {
+      const when = around ? `It should be done around ${around}. ` : work.done >= work.total ? 'Every conversation is read; the last summaries are being written. ' : '';
+      body.push(muted(when, prog.mail
+        ? `You can close this page: I'll email you at ${who} when it's done, with how to connect your assistants.`
+        : 'You can close this page and come back to check on it.'));
+    }
     polling = window.setTimeout(() => void load(), 8000);
   }
   return card({ title: 'Import', sub: who, pill: pills[prog.state], body });
+}
+
+/** Once it's done: add Pyramid to the new assistant (and the old one, if they like). */
+function nextSteps(prog: Progress): Node[] {
+  const left = prog.from === 'claude' ? 'Claude' : prog.from === 'chatgpt' ? 'ChatGPT' : 'your old assistant';
+  // The new assistant first: whichever one they didn't come from.
+  const steps = [...(status.connect ?? [])].sort((a, b) => Number(a.tab === left) - Number(b.tab === left));
+  const out: Node[] = [
+    h('h3', { style: 'margin-top:8px' }, 'Next: add Pyramid to your new assistant'),
+    p(`It starts out knowing what you told ${left}. If you'd like to keep using ${left} too, add Pyramid there as well, and both will share one memory.`),
+  ];
+  if (!steps.length) return out;
+  const panel = h('div');
+  const tabs = h('div', { role: 'tablist' });
+  const show = (i: number) => {
+    Array.from(tabs.children).forEach((b, j) => b.setAttribute('aria-selected', String(i === j)));
+    const st = steps[i]!;
+    const copy = h('button', { type: 'button', class: 'copy', on: () => { void navigator.clipboard?.writeText(st.code); copy.textContent = 'Copied'; } }, 'Copy');
+    panel.replaceChildren(p(st.how), h('div', { class: 'copyrow' }, h('code', {}, st.code), copy));
+  };
+  steps.forEach((st, i) => tabs.append(h('button', { type: 'button', class: 'tab', role: 'tab', on: () => show(i) }, st.tab)));
+  show(0);
+  out.push(tabs, panel, muted('Then start a conversation and ask it what it knows about you.'));
+  return out;
+}
+
+async function retry(btn: HTMLButtonElement): Promise<void> {
+  btn.disabled = true;
+  const r = await fetch('/import/api/retry', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: '{}' });
+  if (!r.ok) {
+    btn.disabled = false;
+    const body = (await r.json().catch(() => ({}))) as { error?: string };
+    btn.after(error(body.error ?? `That didn't work (${r.status}).`));
+    return;
+  }
+  await load();
 }
 
 async function signOut(): Promise<void> {
