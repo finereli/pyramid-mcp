@@ -1,4 +1,4 @@
-// pwa-kit: mcp/functions/connect.ts v3
+// pwa-kit: mcp/functions/connect.ts v5
 /**
  * How to add an app's MCP endpoint in each assistant, one guide per assistant. One source for
  * whatever the app shows: a /connect page, /connect.txt (for an assistant walking someone
@@ -26,10 +26,12 @@ export interface ConnectApp {
   mcp: string;
   /** The sign-in sentence, said in the app's words: "Sign in with Google, with the same account you use on this site." */
   signIn: string;
+  /** The same in a few words, for short lines: "sign in with Google". Defaults to "sign in". */
+  signInShort?: string;
 }
 
 export interface Guide {
-  /** Stable ids, used in links (/import?to=chatgpt) and anchors: chatgpt, claude, claude-code, codex, grok, cursor, other. */
+  /** Stable ids, used in links (/import?to=chatgpt) and anchors: chatgpt, claude, claude-code, codex, grok, gemini, cursor, other. */
   id: string;
   name: string;
   /** Where it works, in a few words. */
@@ -40,6 +42,10 @@ export interface Guide {
   who?: string;
   /** In order. {name}, {key}, {mcp} and {signIn} are filled in from the app. */
   steps: string[];
+  /** One sentence for a tab or a card, ending before the thing to copy ("…paste this and {signInShort}:"). */
+  short: string;
+  /** The thing to copy, when it isn't the endpoint (a command, a config line). */
+  copy?: string;
   /** The mistakes people actually make, and how to tell. */
   watch: string[];
   sources: string[];
@@ -52,6 +58,7 @@ export const GUIDES: Guide[] = [
     where: 'chatgpt.com in a browser',
     checked: 'December 21, 2026',
     who: "OpenAI's help center only lists Business, Enterprise and Edu workspaces for custom MCP servers. People with personal accounts have connected too, but OpenAI doesn't promise it, and on some personal accounts the option is missing, or ChatGPT says it's connected and loads no tools. On a Business workspace, only an admin or owner can add it.",
+    short: 'On chatgpt.com in a browser, open Plugins, select +, then Add custom MCP server. Name it {name}, choose OAuth, paste this and {signInShort}:',
     steps: [
       'Open chatgpt.com in a browser. OpenAI says custom MCP servers can only be added on the web, not in the phone app.',
       'Open Plugins in the sidebar, select the plus button, then Add custom MCP server.',
@@ -81,6 +88,7 @@ export const GUIDES: Guide[] = [
     where: 'claude.ai, the desktop app and the phone app',
     checked: 'December 21, 2026',
     who: 'Every plan, including Free, which allows one custom connector. On a Team or Enterprise plan, an owner adds it once under Organization settings, Connectors, and then each person connects.',
+    short: 'Go to Settings, Connectors, select + Add, then Add custom connector. Paste this, select Connect and {signInShort}:',
     steps: [
       'Open the connectors page (Settings, Connectors).',
       'Select + Add, then Add custom connector.',
@@ -99,6 +107,8 @@ export const GUIDES: Guide[] = [
     name: 'Claude Code',
     where: 'your terminal',
     checked: 'December 21, 2026',
+    short: 'Run this in your terminal, then type /mcp in Claude Code, choose {key} and {signInShort}:',
+    copy: 'claude mcp add --transport http {key} {mcp}',
     steps: [
       'Run  claude mcp add --transport http {key} {mcp}',
       'In Claude Code, type /mcp, choose {key} and sign in.',
@@ -111,6 +121,7 @@ export const GUIDES: Guide[] = [
     name: 'Codex and the ChatGPT desktop app',
     where: 'one computer: the ChatGPT desktop app, the Codex CLI and the IDE extension share one setup',
     checked: 'December 21, 2026',
+    short: 'In the ChatGPT desktop app, open Settings, MCP servers, Add server. Choose Streamable HTTP, paste this, then select Authenticate:',
     steps: [
       'In the ChatGPT desktop app, open Settings, then MCP servers, and select Add server.',
       'Name it {key}, choose Streamable HTTP and enter {mcp}. Leave the bearer token and header fields empty.',
@@ -130,6 +141,7 @@ export const GUIDES: Guide[] = [
     where: 'grok.com and the Grok apps',
     checked: 'December 21, 2026',
     who: 'On Grok Business and Enterprise, a team admin adds it first in the console (console.x.ai, Grok Business, Connectors), and then each person connects at grok.com/connectors.',
+    short: 'Open grok.com/connectors, select + Add Connector, choose Other, paste this and {signInShort}:',
     steps: [
       'Open grok.com/connectors and select + Add Connector.',
       'Choose Other and enter {mcp}',
@@ -139,10 +151,33 @@ export const GUIDES: Guide[] = [
     sources: ['https://docs.grok.com/grok/connector-management'],
   },
   {
+    id: 'gemini',
+    name: 'Gemini',
+    where: 'gemini.google.com, and then the Gemini phone app too',
+    checked: 'December 21, 2026',
+    who: "Google lists it for personal Google accounts, in English, for people 18 or over in the US, with Gemini's History on. It isn't available when you sign in to Gemini with a work or school account.",
+    short: 'On gemini.google.com, open Settings, Connected Apps, then Add a custom app. Paste this, select Next and {signInShort}:',
+    steps: [
+      'On a computer, open gemini.google.com. Google says custom apps can only be added on the web.',
+      'At the bottom, select Settings, then Connected Apps. If Connected Apps isn\'t there, open Personal Intelligence first, then Connected Apps.',
+      'Under Custom apps, select Add a custom app (or the field that says to add one) and enter {mcp}',
+      'Leave Advanced features alone: there are no credentials to enter. Select Next.',
+      '{signIn} Allow access when asked.',
+      'In a chat, type @ and pick {name} to make sure Gemini uses it.',
+    ],
+    watch: [
+      "If you don't see Custom apps, check that Gemini's History is on: custom apps are unavailable when it's off.",
+      'Once added on the web, it works in the Gemini phone app too.',
+    ],
+    sources: ['https://support.google.com/gemini/answer/17209137'],
+  },
+  {
     id: 'cursor',
     name: 'Cursor and Grok Build',
     where: 'the editor, its agents and its terminal app',
     checked: 'December 21, 2026',
+    short: 'Add this to ~/.cursor/mcp.json, then {signInShort} from the MCP settings:',
+    copy: '{ "mcpServers": { "{key}": { "url": "{mcp}" } } }',
     steps: [
       'Add this to ~/.cursor/mcp.json (or to .cursor/mcp.json in one project):  { "mcpServers": { "{key}": { "url": "{mcp}" } } }',
       'Open the MCP settings (Customize, MCP) and sign in to {key} when it asks.',
@@ -155,6 +190,7 @@ export const GUIDES: Guide[] = [
     name: 'Any other app',
     where: 'anything that speaks MCP',
     checked: 'December 21, 2026',
+    short: 'Add this as a remote MCP server (Streamable HTTP, OAuth, no keys or headers) and {signInShort}:',
     steps: [
       'Look for a setting called connectors, MCP servers, custom tools or integrations.',
       'Add {mcp} as a remote server. If it asks for a transport, choose Streamable HTTP. If it asks how to sign in, choose OAuth, and leave any API key, bearer token or header fields empty.',
@@ -169,12 +205,15 @@ export const GUIDES: Guide[] = [
 export type FilledGuide = Guide;
 
 const fill = (s: string, app: ConnectApp) =>
-  s.replaceAll('{name}', app.name).replaceAll('{key}', app.key).replaceAll('{mcp}', app.mcp).replaceAll('{signIn}', app.signIn);
+  s.replaceAll('{signInShort}', app.signInShort ?? 'sign in').replaceAll('{name}', app.name).replaceAll('{key}', app.key).replaceAll('{mcp}', app.mcp).replaceAll('{signIn}', app.signIn);
 
 /** One guide by id, filled in, or undefined. */
 export function guide(app: ConnectApp, id: string): FilledGuide | undefined {
   const g = GUIDES.find((g) => g.id === id);
-  return g && { ...g, who: g.who && fill(g.who, app), steps: g.steps.map((s) => fill(s, app)), watch: g.watch.map((w) => fill(w, app)) };
+  return g && {
+    ...g, who: g.who && fill(g.who, app), steps: g.steps.map((s) => fill(s, app)), watch: g.watch.map((w) => fill(w, app)),
+    short: fill(g.short, app), copy: fill(g.copy ?? '{mcp}', app),
+  };
 }
 
 /** Every guide, filled in, in the kit's order or with some ids first ("the one you're moving to"). */
@@ -229,4 +268,16 @@ ${o.brief ? '' : `<p class="muted">Works in ${esc(g.where)}. Last checked ${esc(
 ${!o.brief && g.watch.length ? `<h3>Watch out for</h3><ul>${g.watch.map((w) => `<li>${step(w)}</li>`).join('')}</ul>` : ''}
 ${!o.brief && g.sources.length ? `<p class="muted">From ${g.sources.map((u) => `<a href="${esc(u)}" rel="noopener">${esc(new URL(u).host)}</a>`).join(', ')}</p>` : ''}
 </section>`;
+}
+
+/**
+ * Tabs for a landing page's install box (pwa-kit landing, InstallTab): the short line, the thing
+ * to copy, and a link to the full steps. `connectPath` is where the app serves the full guides
+ * ("/connect"); each tab links to its guide there.
+ */
+export function installTabs(app: ConnectApp, ids: string[], connectPath = '/connect'): Array<{ tab: string; how: string; code: string; more: { label: string; href: string } }> {
+  return ids.flatMap((id) => {
+    const g = guide(app, id);
+    return g ? [{ tab: g.name, how: g.short, code: g.copy!, more: { label: 'Step by step', href: `${connectPath}#${g.id}` } }] : [];
+  });
 }

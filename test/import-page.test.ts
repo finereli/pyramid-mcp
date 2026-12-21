@@ -129,3 +129,15 @@ describe('connect guides', () => {
     expect(txt).not.toMatch(/\{(name|key|mcp|signIn)\}/); // every placeholder filled
   });
 });
+
+describe('landing install tabs', () => {
+  it('come from the kit guides and link to the full steps', async () => {
+    const { CONTENT } = await import('../src/landing.js');
+    const tabs = CONTENT.install!.tabs;
+    expect(tabs.map((t) => t.tab)).toEqual(['Claude', 'ChatGPT', 'Gemini', 'Grok']);
+    expect(tabs[2]!.how).toContain('Connected Apps');
+    expect(tabs[2]!.how).toContain('sign in with Google');
+    expect(tabs[1]!.more?.href).toBe('/connect#chatgpt');
+    expect(tabs.every((t) => t.code === 'https://pyramid.finereli.com/mcp')).toBe(true);
+  });
+});

@@ -1,4 +1,4 @@
-// pwa-kit: landing/functions/page.ts v18
+// pwa-kit: landing/functions/page.ts v19
 /**
  * page.ts - the landing page shared by the Fleet (Pyramid, WhatsApp MCP, Mesh, Slow Reader...).
  *
@@ -21,7 +21,8 @@
  */
 import { FLEET, claudeMark, geminiMark, githubMark, grokMark, openaiMark, type FleetProduct } from './fleet.js';
 
-export interface InstallTab { tab: string; how: string; code: string }
+/** One assistant in the install box. `more` links to the full steps (pwa-kit mcp connect.ts: installTabs builds these). */
+export interface InstallTab { tab: string; how: string; code: string; more?: { label: string; href: string } }
 export interface Link { label: string; href: string }
 export interface Block { h: string; p: string }
 export interface Step extends Block { /** extra HTML under the step, trusted */ extra?: string }
@@ -177,6 +178,7 @@ h3 { font: 700 1.15rem/1.3 ${F}; margin: 0 0 6px; }
 }
 
 /* The first step, as tabs */
+.install .more { display: inline-block; margin-top: 10px; font-size: 14px; color: var(--muted); }
 .install { background: var(--card); border: 1px solid var(--rule); border-radius: 16px; padding: 12px 14px 14px; }
 .tabs { display: flex; flex-wrap: wrap; gap: 2px; margin: 0 0 8px; }
 .tab { display: inline-flex; align-items: center; gap: 5px; font: 700 14px/1 ${F}; padding: 8px 10px; border-radius: 999px; border: 1px solid transparent; background: none; color: var(--muted); cursor: pointer; }
@@ -486,7 +488,7 @@ ${topBar(c)}
     <div class="tabs" role="tablist" aria-label="${esc(c.install.label)}">
       ${c.install.tabs.map((t, i) => `<button class="tab" role="tab" id="tab${i}" aria-controls="panel${i}" aria-selected="${i === 0}" type="button">${TAB_MARKS[t.tab] ?? ''}${esc(t.tab)}</button>`).join('')}
     </div>
-    ${c.install.tabs.map((t, i) => `<div class="panel" role="tabpanel" id="panel${i}" aria-labelledby="tab${i}"${i ? ' hidden' : ''}><p>${esc(t.how)}</p><div class="copyrow"><code>${breakable(t.code)}</code><button class="copy" type="button" data-copy="${esc(t.code)}">Copy</button></div></div>`).join('\n    ')}
+    ${c.install.tabs.map((t, i) => `<div class="panel" role="tabpanel" id="panel${i}" aria-labelledby="tab${i}"${i ? ' hidden' : ''}><p>${esc(t.how)}</p><div class="copyrow"><code>${breakable(t.code)}</code><button class="copy" type="button" data-copy="${esc(t.code)}">Copy</button></div>${t.more ? `<a class="more" href="${esc(t.more.href)}">${esc(t.more.label)}</a>` : ''}</div>`).join('\n    ')}
   </div>` : ''}
 </section>
 </div>

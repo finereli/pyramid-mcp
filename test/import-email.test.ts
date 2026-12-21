@@ -26,6 +26,7 @@ describe('assistants', () => {
     expect(assistantId('<script>')).toBeUndefined();
     expect(connectSteps({ to: 'grok', from: 'claude' }).map((s) => s.id)).toEqual(['grok', 'claude']);
     expect(connectSteps({ from: 'claude' }).map((s) => s.id)).toEqual(['chatgpt', 'grok', 'claude']);
-    expect(assistantId('gemini')).toBeUndefined(); // no checked guide yet
+    expect(assistantId('gemini')).toBe('gemini');
+    expect(assistantId('other')).toBeUndefined(); // not something you move to
   });
 });
