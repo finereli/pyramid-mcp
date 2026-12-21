@@ -149,6 +149,7 @@ export async function importHandler(request: Request, env: Env): Promise<Respons
     const memory = memoryOf(env, s.sub);
     // Reopening the memory also picks up an import that paused when it restarted.
     if ((await memory.unlock(s.key)) !== 'ok') return json({ error: 'wrong-key' }, 403);
+    if (s.email && (await mailReady(env.RESEND_API_KEY))) await memory.notifyImport(s.email);
     const [usage, progress] = await Promise.all([memory.usage(), memory.importStatus()]);
     return json({ signedIn: true, email: s.email ?? null, allowed: mayImport(env, s), memory: { notes: usage.notes, summaries: usage.summaries }, import: progress, limits: DEFAULT_LIMITS, connect: connectSteps(), mail: await mailReady(env.RESEND_API_KEY) });
   }

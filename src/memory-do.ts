@@ -944,11 +944,8 @@ export class MemoryDO extends DurableObject<Env> {
     }
     const from = items[0]?.c.source === 'chatgpt' ? 'chatgpt' : items[0]?.c.source === 'claude' ? 'claude' : undefined;
     this.setImportState({ state: 'running', conversations: items.length, windows: total, started: Date.now(), errors: 0, ...(from ? { from } : {}) });
-    // The address for the done email, sealed like everything else; erased once it's sent.
-    if (notify) {
-      const sealed = this.seal(notify, 'import.email');
-      this.setConfig('import_notify', typeof sealed === 'string' ? `p:${sealed}` : `b:${Buffer.from(sealed).toString('base64')}`);
-    } else this.deleteConfig('import_notify');
+    this.deleteConfig('import_notify');
+    if (notify) this.storeNotify(notify);
     this.setConfig('import_tokens', JSON.stringify({ in: 0, out: 0 }));
     await this.ctx.storage.setAlarm(Date.now() + 100);
     return { ok: true, conversations: items.length, windows: total };
@@ -965,6 +962,20 @@ export class MemoryDO extends DurableObject<Env> {
         COALESCE(SUM(MIN(next_window, windows) * CASE mode WHEN 'digest' THEN ? ELSE ? END), 0) AS workDone FROM import_queue`,
       WINDOW_CHARS.digest, WINDOW_CHARS.replay, WINDOW_CHARS.digest, WINDOW_CHARS.replay).one();
     return { state: st.state, conversations: st.conversations, done: q.done, windows: st.windows, windowsDone: q.wdone, notes: q.notes, work: { total: q.work, done: q.workDone }, mail: this.getConfig('import_notify') !== undefined || !!st.mailed, from: st.from, tokens, started: st.started, ...(st.finished ? { finished: st.finished } : {}), ...(st.error ? { error: st.error } : {}) };
+  }
+
+  /** The address for the done email, sealed like everything else; erased once it's sent. */
+  private storeNotify(email: string): void {
+    const sealed = this.seal(email, 'import.email');
+    this.setConfig('import_notify', typeof sealed === 'string' ? `p:${sealed}` : `b:${Buffer.from(sealed).toString('base64')}`);
+  }
+
+  /** Remember where to send the done email for an import still under way that has no address yet (one staged before the email existed). */
+  notifyImport(email: string): void {
+    this.v();
+    const st = this.importState();
+    if (!st || st.state === 'done' || st.mailed || this.getConfig('import_notify') !== undefined) return;
+    this.storeNotify(email);
   }
 
   /** Start a stopped import again from where it stopped (the person asked, from the import page). */
