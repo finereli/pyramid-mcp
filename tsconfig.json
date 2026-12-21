@@ -14,5 +14,5 @@
     "noEmit": true
   },
   "include": ["src/**/*.ts", "scripts/**/*.ts", "test/**/*.ts"],
-  "exclude": ["src/import/client.ts"]
+  "exclude": ["src/import/client.ts", "src/client/**"]
 }

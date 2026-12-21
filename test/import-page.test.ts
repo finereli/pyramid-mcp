@@ -72,7 +72,7 @@ describe('import page: routes', () => {
     const r = (await importHandler(new Request('https://p.test/import'), e()))!;
     expect(r.status).toBe(200);
     expect(r.headers.get('x-robots-tag')).toBe('noindex');
-    expect(await r.text()).toContain('import-app');
+    expect(await r.text()).toContain('id="app"');
   });
 
   it('leaves other paths alone', async () => {

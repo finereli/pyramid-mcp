@@ -1,4 +1,4 @@
-// pwa-kit: landing/functions/page.ts v16
+// pwa-kit: landing/functions/page.ts v17
 /**
  * page.ts - the landing page shared by the Fleet (Pyramid, WhatsApp MCP, Mesh, Slow Reader...).
  *
@@ -14,6 +14,10 @@
  *
  * renderArticle() puts a longer piece (an opinion article linked from the page) in the same
  * look: the same top bar, type and accent, one readable column, and a close back to the start.
+ *
+ * renderAccount() is the signed-in page beside them (WhatsApp MCP's linked numbers and agents,
+ * Pyramid's import): the same top bar and accent, and a column the app's script fills with
+ * cards (client/account-ui.ts). See the README's "Account pages".
  */
 import { FLEET, claudeMark, geminiMark, githubMark, grokMark, openaiMark, type FleetProduct } from './fleet.js';
 
@@ -80,6 +84,24 @@ export interface ArticleContent {
   /** The body, as trusted HTML (h2, p, ul, blockquote). */
   body: string;
   closing?: { h: string; button: string; href: string };
+  nav?: Link[];
+  topLink?: Link;
+  footer: Link[];
+}
+
+/** A signed-in page: what the person has, its state, and what they can do (README: "Account pages"). */
+export interface AccountContent {
+  name: string;
+  icon: string;
+  theme: LandingContent['theme'];
+  title: string;
+  description: string;
+  /** The page's heading: the task or the product ("Bring your history", "WhatsApp MCP"). */
+  headline: string;
+  /** One line under it, for someone who isn't signed in yet. */
+  deck?: string;
+  /** The app's script (trusted), which draws the page into #app with client/account-ui.ts. */
+  script: string;
   nav?: Link[];
   topLink?: Link;
   footer: Link[];
@@ -257,6 +279,49 @@ h3 { font: 700 1.15rem/1.3 ${F}; margin: 0 0 6px; }
 .article h2 { font-size: clamp(1.5rem, 4vw, 2rem); margin: 52px 0 14px; }
 .article h2:first-child { margin-top: 0; }
 .article blockquote { margin: 0 0 18px; padding-left: 18px; border-left: 3px solid var(--accent); }
+/* account pages (renderAccount, client/account-ui.ts): a card per thing the person has, its state as a pill,
+   a few numbers, a meter, the card's own actions along its bottom, lists of rows, and a quiet footer */
+.acct-head { padding-top: clamp(24px, 5vw, 56px); padding-bottom: clamp(28px, 5vw, 48px); }
+.acct-head h1 { font-size: clamp(2rem, 7vw, 2.8rem); max-width: 40rem; }
+.acct-head .deck { color: var(--muted); max-width: 36rem; margin: 0; }
+.acct { padding-top: clamp(28px, 5vw, 48px); }
+.acct > * { max-width: 36rem; }
+.acct p { font-size: 17px; }
+.acct h2 { font-size: 1.35rem; letter-spacing: -0.01em; margin: 40px 0 10px; }
+.acct .button { border: 0; cursor: pointer; }
+.acct .button[disabled] { opacity: .45; cursor: default; filter: none; }
+:root { --ok-bg: light-dark(#dcefe5, #1d3d31); --ok-ink: light-dark(#0b5d4b, #8fe0bf); --warn-bg: light-dark(#fbeed8, #3b2e17); --warn-ink: light-dark(#7a4a0b, #f2c98a);
+  --busy-bg: light-dark(#e1e9f5, #1b2b40); --busy-ink: light-dark(#1d4a85, #a9c6f0); --err: light-dark(#a8261d, #ff9a8f); --soft: light-dark(#faf8f5, #161412); }
+.acct-cards { display: grid; gap: 14px; margin: 0 0 14px; }
+.acct-card { background: var(--card); border: 1px solid var(--rule); border-radius: 16px; overflow: hidden; }
+.acct-body { padding: 16px 18px; display: grid; gap: 12px; }
+.acct-body > * { margin: 0; }
+.acct-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.acct-title { font-weight: 700; font-size: 1.1rem; line-height: 1.3; overflow-wrap: anywhere; }
+.acct-sub { color: var(--muted); font-size: 15px; font-variant-numeric: tabular-nums; }
+.acct-pill { flex: none; font-size: 13px; font-weight: 700; border-radius: 999px; padding: 4px 10px; }
+.acct-pill.ok { background: var(--ok-bg); color: var(--ok-ink); } .acct-pill.warn { background: var(--warn-bg); color: var(--warn-ink); } .acct-pill.busy { background: var(--busy-bg); color: var(--busy-ink); }
+.acct-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); gap: 8px; }
+.acct-stats .k { display: block; font-size: 13px; color: var(--muted); } .acct-stats .v { font-weight: 700; font-variant-numeric: tabular-nums; }
+.acct-meter { height: 6px; border-radius: 99px; background: var(--rule); overflow: hidden; }
+.acct-meter i { display: block; height: 100%; background: var(--accent); border-radius: 99px; transition: width .6s ease; }
+.acct-meter.wait i { width: 35%; animation: acct-slide 1.4s ease-in-out infinite; }
+@keyframes acct-slide { 0% { margin-left: -35%; } 100% { margin-left: 100%; } }
+@media (prefers-reduced-motion: reduce) { .acct-meter i { transition: none; } .acct-meter.wait i { animation: none; } }
+.acct-actions { display: flex; flex-wrap: wrap; border-top: 1px solid var(--rule); background: var(--soft); }
+.acct-actions > button { flex: 1; font: 700 15px/1 ${F}; background: none; border: 0; padding: 15px 0; color: var(--ink); cursor: pointer; min-height: 44px; }
+.acct-actions > button + button { border-left: 1px solid var(--rule); }
+.acct-actions > button:hover { background: var(--fog); }
+.acct-actions span { flex: 1 1 100%; font-size: 15px; padding: 12px 16px 4px; }
+.acct .danger { color: var(--err); }
+.acct-rows { background: var(--card); border: 1px solid var(--rule); border-radius: 14px; margin: 10px 0 14px; }
+.acct-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px; min-height: 48px; font-size: 17px; }
+.acct-row + .acct-row { border-top: 1px solid var(--rule); }
+.acct-note { padding: 14px 16px; border-radius: 12px; background: var(--fog); font-size: 17px; }
+.acct-err { padding: 14px 16px; border-radius: 12px; background: light-dark(#fde8e6, #3a1b17); color: var(--err); font-size: 17px; }
+.acct button.text { font: inherit; color: inherit; background: none; border: 0; padding: 0; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.acct-quiet { margin-top: 44px; padding-top: 18px; border-top: 1px solid var(--rule); display: flex; gap: 18px; flex-wrap: wrap; font-size: 15px; color: var(--muted); }
+.acct-file { display: block; font: inherit; font-size: 15px; }
 footer.wrap { margin-top: clamp(72px, 10vw, 128px); padding-top: 24px; padding-bottom: 48px; border-top: 1px solid var(--rule); color: var(--muted); }
 footer p { margin: 0; max-width: none; }
 `;
@@ -486,6 +551,27 @@ ${a.body}
 ${a.closing ? closingBand(a.closing) : ''}
 ${footerLinks(a.footer)}
 </main>
+</body>
+</html>`;
+}
+
+/** The signed-in page beside the landing page: the heading, then #app for the app's script to fill. */
+export function renderAccount(a: AccountContent): string {
+  return `${head(a)}
+<body>
+<main>
+<div class="heroband">
+${topBar(a)}
+<header class="wrap acct-head">
+  <h1>${esc(a.headline)}</h1>
+  ${a.deck ? `<p class="deck">${esc(a.deck)}</p>` : ''}
+</header>
+</div>
+<section class="wrap acct"><div id="app" aria-live="polite"><p class="muted">Loading...</p></div></section>
+<noscript><p class="wrap">This page needs JavaScript.</p></noscript>
+${footerLinks(a.footer)}
+</main>
+<script>${a.script.replace(/<\/script/gi, '<\\/script')}</script>
 </body>
 </html>`;
 }

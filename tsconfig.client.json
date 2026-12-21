@@ -1,6 +1,6 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": { "lib": ["ES2022", "DOM", "DOM.Iterable"], "types": [] },
-  "include": ["src/import/client.ts"],
+  "include": ["src/import/client.ts", "src/client/**/*.ts"],
   "exclude": []
 }
