@@ -3,6 +3,7 @@ import { describe, it, expect } from 'vitest';
 import { listZip, conversationsFromZip } from '../src/import/unzip.js';
 import { manifestLinks } from '../src/import/manifest.js';
 import { importHandler, createSession, sessionCookie } from '../src/import/server.js';
+import { connectResponse } from '../src/connect-page.js';
 import type { Env } from '../src/index.js';
 
 /** A zip with the given files, deflated, built by hand (the reader's mirror image). */
@@ -113,5 +114,18 @@ describe('import page: routes', () => {
     const { mayImport } = await import('../src/import/server.js');
     expect(mayImport(e({ IMPORT_ALLOW: 'Someone@Example.com' }), { sub: '123', email: 'someone@example.com' })).toBe(true);
     expect(mayImport(e({ IMPORT_ALLOW: 'someone@example.com' }), { sub: '123' })).toBe(false);
+  });
+});
+
+describe('connect guides', () => {
+  it('serves /connect and /connect.txt from the kit guides, filled in for Pyramid', async () => {
+    const page = connectResponse('/connect')!;
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain('id="chatgpt"');
+    expect(html).toContain('Name it Pyramid');
+    const txt = await connectResponse('/connect.txt')!.text();
+    expect(txt).toContain('claude mcp add --transport http pyramid https://pyramid.finereli.com/mcp');
+    expect(txt).not.toMatch(/\{(name|key|mcp|signIn)\}/); // every placeholder filled
   });
 });

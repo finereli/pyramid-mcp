@@ -63,7 +63,7 @@ ${cmd(MCP)}
 <p>The hosted copy is free for personal use, and so is an import of up to 6 million characters. Later, I plan to charge businesses and teams.</p>
 
 <h2>What happens to your conversations</h2>
-<p>The export opens in your browser, and only the conversations you choose go to Pyramid. Claude Haiku 5.5 reads them to write the notes, through OpenRouter, and neither Anthropic nor OpenRouter trains on what's sent through their APIs. The notes and the original conversations are encrypted with a key of your own. Nothing else is kept, and you can delete all of it whenever you want. The details are in the <a href="/privacy">privacy policy</a>.</p>
+<p>The export opens in your browser, and only the text of the conversations that fit goes to Pyramid. Claude Haiku 5.5 reads them to write the notes, through OpenRouter, and neither Anthropic nor OpenRouter trains on what's sent through their APIs. The notes and the original conversations are encrypted with a key of your own. Nothing else is kept, and you can delete all of it whenever you want. The details are in the <a href="/privacy">privacy policy</a>.</p>
 `,
     closing: { h: 'Move your history once, then switch models as often as you like.', button: 'Bring your Claude history', href: '/import?from=claude&to=chatgpt' },
     nav: [{ label: 'What Pyramid is', href: '/' }],

@@ -16,7 +16,7 @@ import { manifestLinks, type ManifestLink } from './manifest.js';
 import { h, card, stats, meter, tags, muted, note, error, button, quiet, fmt, type Tone } from '../client/account-ui.js';
 
 interface Progress { state: 'none' | 'running' | 'paused' | 'done' | 'failed'; conversations: number; done: number; windows: number; windowsDone: number; notes: number; work?: { total: number; done: number }; active?: { ms: number; work: number; whole?: boolean }; mail?: boolean; from?: string; to?: string; reading?: number; topics?: Array<{ name: string; notes: number }>; error?: string; started?: number; finished?: number }
-interface ConnectStep { id: string; name: string; how: string; code: string }
+interface ConnectStep { id: string; name: string; steps: string[] }
 interface Status { signedIn: boolean; email?: string | null; allowed?: boolean; memory?: { notes: number; summaries: number }; import?: Progress; limits: ImportLimits; connect?: ConnectStep[]; mail?: boolean; error?: string }
 
 /** Characters read per second, from the first imports (about 6 million in an hour and a half). Rough, for the estimate before it starts. */
@@ -236,7 +236,7 @@ function nextSteps(prog: Progress): Node[] {
   const left = from ?? 'your old assistant';
   const out: Node[] = [h('h3', { style: 'margin-top:8px' }, `Next: add Pyramid to ${to ?? 'your new assistant'}`)];
   out.push(p(to
-    ? `It starts out knowing what you told ${left}. If you'd like to keep using ${left} too, add Pyramid there as well (it's the last tab), and both will share one memory.`
+    ? `It starts out knowing what you told ${left}. If you'd like to keep using ${left} too, add Pyramid there as well (the second tab), and both will share one memory.`
     : `It starts out knowing what you told ${left}. If you'd like to keep using ${left} too, add Pyramid there as well, and both will share one memory.`));
   if (!steps.length) return out;
   const panel = h('div');
@@ -244,12 +244,13 @@ function nextSteps(prog: Progress): Node[] {
   const show = (i: number) => {
     Array.from(tabs.children).forEach((b, j) => b.setAttribute('aria-selected', String(i === j)));
     const st = steps[i]!;
-    const copy = h('button', { type: 'button', class: 'copy', on: () => { void navigator.clipboard?.writeText(st.code); copy.textContent = 'Copied'; } }, 'Copy');
-    panel.replaceChildren(p(st.how), h('div', { class: 'copyrow' }, h('code', {}, st.code), copy));
+    const mcp = `${location.origin}/mcp`;
+    const copy = h('button', { type: 'button', class: 'copy', on: () => { void navigator.clipboard?.writeText(mcp); copy.textContent = 'Copied'; } }, 'Copy');
+    panel.replaceChildren(h('div', { class: 'copyrow' }, h('code', {}, mcp), copy), h('ol', {}, ...st.steps.map((x) => h('li', {}, x))));
   };
   steps.forEach((st, i) => tabs.append(h('button', { type: 'button', class: 'tab', role: 'tab', on: () => show(i) }, st.name)));
   show(0);
-  out.push(tabs, panel, muted('Then start a conversation and ask it what it knows about you.'));
+  out.push(tabs, panel, muted('Then start a conversation and ask it what it knows about you. For another assistant, see ', a('/connect', 'all the assistants'), '.'));
   return out;
 }
 

@@ -5,7 +5,7 @@
  *
  * The email says nothing about what was imported beyond a count: no titles, no notes.
  */
-import { connectSteps, assistantName, type AssistantId, type ConnectStep } from './assistants.js';
+import { connectSteps, assistantName, CONNECT_URL, type AssistantId, type ConnectStep } from './assistants.js';
 import type { SecretBinding } from './llm.js';
 
 const FROM = 'Pyramid <pyramid@finereli.com>';
@@ -30,18 +30,19 @@ export function doneMail(conversations: number, move: { from?: AssistantId; to?:
       ...(from ? [{ lead: `If you'd like to keep using ${from.name} too, add Pyramid there as well, and both will share one memory.`, steps: [from] }] : []),
     ]
     : [{ lead: `Next, add Pyramid to the assistant you're moving to, so it starts out knowing what you told ${left}. If you'd like to keep using ${left} too, add Pyramid there as well, and both will share one memory.`, steps }];
+  const others = `For any other assistant, the steps are at ${CONNECT_URL}.`;
   const text = [
     intro, '',
-    ...parts.flatMap((p) => [p.lead, '', ...p.steps.flatMap((s) => [`${s.name}: ${s.how}`, s.code, ''])]),
-    `Then start a conversation and ask it what it knows about you.`, '',
+    ...parts.flatMap((p) => [p.lead, '', ...p.steps.flatMap((s) => [`${s.name}:`, ...s.steps.map((x, i) => `${i + 1}. ${x}`), ''])]),
+    `Then start a conversation and ask it what it knows about you. ${others}`, '',
     `Your memory and these steps are also at ${ORIGIN}/import.`, '',
     'Eli',
   ].join('\n');
-  const stepHtml = (s: ConnectStep) => `<p><b>${esc(s.name)}</b>: ${esc(s.how)}<br><code style="background:#f4efe6;padding:2px 6px;border-radius:6px">${esc(s.code)}</code></p>`;
+  const stepHtml = (s: ConnectStep) => `<p style="margin-bottom:4px"><b>${esc(s.name)}</b></p><ol style="margin-top:0">${s.steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>`;
   const html = `<div style="font:16px/1.55 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#1c1a17;max-width:560px">
 <p>${esc(intro)}</p>
 ${parts.map((p) => `<p>${esc(p.lead)}</p>\n${p.steps.map(stepHtml).join('\n')}`).join('\n')}
-<p>Then start a conversation and ask it what it knows about you.</p>
+<p>Then start a conversation and ask it what it knows about you. For any other assistant, the steps are at <a href="${CONNECT_URL}">${CONNECT_URL.replace('https://', '')}</a>.</p>
 <p>Your memory and these steps are also at <a href="${ORIGIN}/import">${ORIGIN.replace('https://', '')}/import</a>.</p>
 <p>Eli</p>
 </div>`;

@@ -23,6 +23,7 @@ import { landingResponse } from './landing.js';
 import { articleResponse, ARTICLE_PATH } from './article.js';
 import { privacyResponse, PRIVACY_PATH } from './privacy.js';
 import { guideResponse } from './guides.js';
+import { connectResponse } from './connect-page.js';
 import { importHandler } from './import/server.js';
 import { countVisit, rememberEmail } from './stats.js';
 import { AGENT_HEADER, DEFAULT_AGENT, agentForClient, isValidAgent } from './agents.js';
@@ -65,6 +66,8 @@ export const loginAuthHandler = {
       const guide = guideResponse(url.pathname);
       if (guide) { countVisit(request, env, ctx, url.pathname.replace(/\/$/, '')); return guide; }
     }
+
+    { const c = connectResponse(url.pathname); if (c && (request.method === 'GET' || request.method === 'HEAD')) return c; }
 
     // The import page and its API (import/server.ts).
     const imported = await importHandler(request, env);
