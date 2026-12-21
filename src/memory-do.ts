@@ -957,12 +957,36 @@ export class MemoryDO extends DurableObject<Env> {
   }
 
   /** Progress, for the import page. Counts only. */
-  importStatus(): { state: ImportState['state'] | 'none'; conversations: number; done: number; windows: number; windowsDone: number; notes: number; work?: { total: number; done: number }; active?: { ms: number; work: number; whole: boolean }; mail?: boolean; from?: 'claude' | 'chatgpt'; error?: string; tokens?: { in: number; out: number }; started?: number; finished?: number } {
+  importStatus(): { state: ImportState['state'] | 'none'; conversations: number; done: number; windows: number; windowsDone: number; notes: number; work?: { total: number; done: number }; active?: { ms: number; work: number; whole: boolean }; mail?: boolean; from?: 'claude' | 'chatgpt'; reading?: number; topics?: Array<{ name: string; notes: number }>; error?: string; tokens?: { in: number; out: number }; started?: number; finished?: number } {
     const st = this.importState();
     if (!st) return { state: 'none', conversations: 0, done: 0, windows: 0, windowsDone: 0, notes: 0 };
     const tokens = JSON.parse(this.getConfig('import_tokens') ?? '{"in":0,"out":0}') as { in: number; out: number };
     const q = this.importCounts();
-    return { state: st.state, conversations: st.conversations, done: q.done, windows: st.windows, windowsDone: q.wdone, notes: q.notes, work: { total: q.work, done: q.workDone }, active: { ms: st.activeMs ?? 0, work: st.activeWork ?? 0, whole: st.activeMs !== undefined && st.started > 0 && !st.partialTiming }, mail: this.getConfig('import_notify') !== undefined || !!st.mailed, from: st.from, tokens, started: st.started, ...(st.finished ? { finished: st.finished } : {}), ...(st.error ? { error: st.error } : {}) };
+    return { state: st.state, conversations: st.conversations, done: q.done, windows: st.windows, windowsDone: q.wdone, notes: q.notes, work: { total: q.work, done: q.workDone }, active: { ms: st.activeMs ?? 0, work: st.activeWork ?? 0, whole: st.activeMs !== undefined && st.started > 0 && !st.partialTiming }, mail: this.getConfig('import_notify') !== undefined || !!st.mailed, from: st.from, ...this.importGlimpse(st), tokens, started: st.started, ...(st.finished ? { finished: st.finished } : {}), ...(st.error ? { error: st.error } : {}) };
+  }
+
+  /**
+   * A glimpse of what the import is building, for the page: when the conversation it's reading
+   * ended, and the topics it has filed notes under so far, with counts. Never the notes themselves.
+   * Topic names are sealed, so this needs the memory open; without it, the page gets no glimpse.
+   */
+  private importGlimpse(st: ImportState): { reading?: number; topics?: Array<{ name: string; notes: number }> } {
+    const next = st.state === 'done' ? undefined : this.sql.exec<{ ended_at: number }>(
+      'SELECT ended_at FROM import_queue WHERE done = 0 ORDER BY ended_at, id LIMIT 1').toArray()[0];
+    let topics: Array<{ name: string; notes: number }> | undefined;
+    try {
+      topics = this.sql.exec<{ name: ArrayBuffer | string; notes: number }>(
+        `SELECT m.name AS name, COUNT(*) AS notes FROM observation_tags t
+         JOIN observations o ON o.id = t.observation_id JOIN models m ON m.id = t.model_id
+         WHERE o.source LIKE 'import:%' AND m.is_seed = 0 AND m.archived = 0
+         GROUP BY m.id ORDER BY notes DESC LIMIT 14`).toArray()
+        .map((r) => ({ name: this.openName(r.name), notes: r.notes }))
+        .filter((r) => !isSelfModel(r.name))
+        .slice(0, 10);
+    } catch (e) {
+      if (!(e instanceof LockedError)) throw e;
+    }
+    return { ...(next ? { reading: next.ended_at } : {}), ...(topics ? { topics } : {}) };
   }
 
   private importCounts(): { done: number; wdone: number; notes: number; work: number; workDone: number } {

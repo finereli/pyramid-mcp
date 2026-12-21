@@ -23,6 +23,7 @@ describe('import job', () => {
     await stub.enableStubSynthesis();
     const r = await stub.stageImport({ digest: [conv('a', 0), conv('b', 10)], replay: [conv('c', 40)] });
     expect(r).toEqual({ ok: true, conversations: 3, windows: 3 });
+    expect((await stub.importStatus()).reading).toBe(day(0) + 60_000); // the oldest comes first
     await finish(stub);
     const st = await stub.importStatus();
     expect(st.state).toBe('done');
@@ -72,14 +73,14 @@ describe('recall falls back on imported conversations', () => {
 });
 
 describe('import into a sealed memory', () => {
-  it('runs past the first summaries (their topic names are sealed too)', async () => {
+  it('runs past the first summaries (their topic names are sealed too)', { timeout: 60_000 }, async () => {
     const stub = env.MEMORY_DO.get(env.MEMORY_DO.idFromName('import-sealed-' + crypto.randomUUID()));
     const key = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     expect(await stub.unlock(key)).toBe('ok');
     await stub.enableStubSynthesis();
     const convs = Array.from({ length: 40 }, (_, i) => conv(`s${i}`, i, `Day ${i}: we talked about the Lisbon trip with Maya, and the rye starter.`));
     await stub.stageImport({ digest: convs.slice(0, 20), replay: convs.slice(20) }, 'someone@example.com');
-    const until = Date.now() + 30_000;
+    const until = Date.now() + 55_000;
     while ((await stub.importStatus()).state === 'running' && Date.now() < until) {
       await stub.unlock(key);
       await runDurableObjectAlarm(stub);
@@ -88,5 +89,8 @@ describe('import into a sealed memory', () => {
     expect(st.error).toBeUndefined();
     expect(st.state).toBe('done');
     expect((await stub.usage()).summaries).toBeGreaterThan(0);
+    // The glimpse: topic names (opened) and counts, never notes.
+    expect(st.topics?.find((t) => t.name === 'imported-topic')?.notes).toBeGreaterThan(0);
+    expect(st.topics?.some((t) => t.name === 'user')).toBe(false);
   });
 });

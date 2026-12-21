@@ -1,4 +1,4 @@
-// pwa-kit: landing/functions/page.ts v17
+// pwa-kit: landing/functions/page.ts v18
 /**
  * page.ts - the landing page shared by the Fleet (Pyramid, WhatsApp MCP, Mesh, Slow Reader...).
  *
@@ -303,6 +303,9 @@ h3 { font: 700 1.15rem/1.3 ${F}; margin: 0 0 6px; }
 .acct-pill.ok { background: var(--ok-bg); color: var(--ok-ink); } .acct-pill.warn { background: var(--warn-bg); color: var(--warn-ink); } .acct-pill.busy { background: var(--busy-bg); color: var(--busy-ink); }
 .acct-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); gap: 8px; }
 .acct-stats .k { display: block; font-size: 13px; color: var(--muted); } .acct-stats .v { font-weight: 700; font-variant-numeric: tabular-nums; }
+.acct-tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.acct-tags li { font-size: 14px; border-radius: 999px; padding: 3px 10px; background: var(--soft); border: 1px solid var(--rule); }
+.acct-tags li .n { color: var(--muted); font-variant-numeric: tabular-nums; margin-left: 5px; }
 .acct-meter { height: 6px; border-radius: 99px; background: var(--rule); overflow: hidden; }
 .acct-meter i { display: block; height: 100%; background: var(--accent); border-radius: 99px; transition: width .6s ease; }
 .acct-meter.wait i { width: 35%; animation: acct-slide 1.4s ease-in-out infinite; }

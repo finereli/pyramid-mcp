@@ -1,4 +1,4 @@
-// pwa-kit: landing/client/account-ui.ts v17
+// pwa-kit: landing/client/account-ui.ts v18
 /**
  * account-ui.ts - the pieces of an account page (renderAccount in functions/page.ts), for the
  * app's browser script. Bundle it with the script (esbuild), or copy what you need into an
@@ -58,6 +58,10 @@ export const stats = (pairs: Array<[string, string]>) =>
 export const meter = (pct: number | null) =>
   h('div', { class: `acct-meter${pct === null ? ' wait' : ''}`, role: 'progressbar', ...(pct === null ? {} : { 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100' }) },
     h('i', pct === null ? {} : { style: `width:${Math.max(3, Math.min(100, pct))}%` }));
+
+/** A row of small tags, each with an optional count after it (topics in a memory, say). */
+export const tags = (items: Array<[string, number?]>) =>
+  h('ul', { class: 'acct-tags' }, ...items.map(([t, n]) => h('li', {}, t, ...(n === undefined ? [] : [h('span', { class: 'n' }, fmt(n))]))));
 
 /** A list of rows (connected agents, say): each row is its parts, laid out left to right. */
 export const rows = (items: Kid[][]) => h('div', { class: 'acct-rows' }, ...items.map((r) => h('div', { class: 'acct-row' }, ...r)));

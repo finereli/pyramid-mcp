@@ -13,9 +13,9 @@ import { parseExport, type ImportConversation } from './parse.js';
 import { planImport, type ImportLimits } from './select.js';
 import { conversationsFromZip } from './unzip.js';
 import { manifestLinks, type ManifestLink } from './manifest.js';
-import { h, card, stats, meter, muted, note, error, button, quiet, fmt, type Tone } from '../client/account-ui.js';
+import { h, card, stats, meter, tags, muted, note, error, button, quiet, fmt, type Tone } from '../client/account-ui.js';
 
-interface Progress { state: 'none' | 'running' | 'paused' | 'done' | 'failed'; conversations: number; done: number; windows: number; windowsDone: number; notes: number; work?: { total: number; done: number }; active?: { ms: number; work: number; whole?: boolean }; mail?: boolean; from?: 'claude' | 'chatgpt'; error?: string; started?: number; finished?: number }
+interface Progress { state: 'none' | 'running' | 'paused' | 'done' | 'failed'; conversations: number; done: number; windows: number; windowsDone: number; notes: number; work?: { total: number; done: number }; active?: { ms: number; work: number; whole?: boolean }; mail?: boolean; from?: 'claude' | 'chatgpt'; reading?: number; topics?: Array<{ name: string; notes: number }>; error?: string; started?: number; finished?: number }
 interface ConnectStep { tab: string; how: string; code: string }
 interface Status { signedIn: boolean; email?: string | null; allowed?: boolean; memory?: { notes: number; summaries: number }; import?: Progress; limits: ImportLimits; connect?: ConnectStep[]; mail?: boolean; error?: string }
 
@@ -44,6 +44,9 @@ function at(t: number): string {
   const d = new Date(t), time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
   return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString(undefined, { weekday: 'long' })} ${time}`;
 }
+const month = (t: number) => new Date(t).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+/** The topics so far, by how many notes each has: names and counts, never the notes. */
+const topicTags = (prog: Progress) => tags((prog.topics ?? []).map((t) => [t.name.replace(/[-_]/g, ' '), t.notes]));
 const day = (t: number) => new Date(t).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 
 async function load(): Promise<void> {
@@ -184,6 +187,7 @@ function progressCard(prog: Progress, who: string): HTMLElement {
     // Time spent working, without pauses; an import from before that was counted shows the clock time.
     const took = prog.active?.whole && prog.active.ms ? prog.active.ms : elapsed;
     body.push(stats([['Conversations', fmt(prog.conversations)], ['Took', took ? span(took, true) : '-']]));
+    if (prog.topics?.length) body.push(h('p', { class: 'muted', style: 'margin-bottom:6px' }, 'Topics in your memory'), topicTags(prog));
     body.push(...nextSteps(prog));
   } else if (prog.state === 'failed') {
     body.push(error(`It stopped partway through: ${prog.error ?? 'an unknown error'}.`));
@@ -204,6 +208,8 @@ function progressCard(prog: Progress, who: string): HTMLElement {
     }
     body.push(stats([['Read', `${fmt(prog.done)} of ${fmt(prog.conversations)}`], ['Notes so far', fmt(prog.notes)], ['Time left', left]]));
     body.push(meter(work.total ? Math.round((100 * work.done) / work.total) : null));
+    if (prog.reading && work.done < work.total) body.push(p(h('b', {}, 'Now reading: '), `conversations from ${month(prog.reading)}.`));
+    if (prog.topics?.length) body.push(h('p', { class: 'muted', style: 'margin-bottom:6px' }, 'Topics so far'), topicTags(prog));
     if (prog.state === 'paused') body.push(muted("The import paused. It picks up again now that you're back on this page."));
     else {
       const when = around ? `It should be done around ${around}. ` : work.done >= work.total ? 'Every conversation is read; the last summaries are being written. ' : '';
