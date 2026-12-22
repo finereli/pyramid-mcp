@@ -16,14 +16,15 @@ interface BgeResponse { data: number[][] }
 const EMBED_TIMEOUT_MS = 8000;
 
 /** Embed a batch via the Workers AI binding. Returns vectors in input order. */
-export async function embed(ai: Ai, texts: string[]): Promise<number[][]> {
+/** `timeoutMs`: how long to wait for Workers AI. Batch jobs (the import) pass more than a request can afford. */
+export async function embed(ai: Ai, texts: string[], timeoutMs = EMBED_TIMEOUT_MS): Promise<number[][]> {
   if (texts.length === 0) return [];
   const t0 = Date.now();
   try {
     const res = await Promise.race([
       ai.run(EMBEDDING_MODEL, { text: texts }) as unknown as Promise<BgeResponse>,
       new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`embed timeout after ${EMBED_TIMEOUT_MS}ms`)), EMBED_TIMEOUT_MS)),
+        setTimeout(() => reject(new Error(`embed timeout after ${timeoutMs}ms`)), timeoutMs)),
     ]);
     const ms = Date.now() - t0;
     if (ms > 3000) console.log('embed:slow', { count: texts.length, ms });

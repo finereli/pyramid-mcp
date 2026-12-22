@@ -415,6 +415,10 @@ export class MemoryDO extends DurableObject<Env> {
     this.vaultKey = keyB64;
     this.vaultUntil = Date.now() + VAULT_TTL_MS;
     await this.resumeImport();
+    // Chunks an import couldn't embed (a timeout) get another try, in the background.
+    if (this.importState()?.state === 'done' && this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM import_chunks WHERE embedding IS NULL').one().n > 0) {
+      this.ctx.waitUntil(this.reembedImportChunks(40).catch((e) => console.error('[import] chunk re-embed failed', String(e))));
+    }
     return 'ok';
   }
 
@@ -1050,7 +1054,8 @@ export class MemoryDO extends DurableObject<Env> {
         // Every conversation is in: finish the summaries, a few calls per alarm.
         const r = await this.advanceAll({ maxCalls: 6 });
         await this.reembedBatch(40);
-        more = r.remaining;
+        const chunksLeft = await this.reembedImportChunks(20);
+        more = r.remaining || chunksLeft > 0;
         if (!more) { st.state = 'done'; st.finished = Date.now(); this.sql.exec('DELETE FROM import_queue WHERE done = 1'); }
       }
       // Counted after the last summaries too, so "Took" is the time it spent working.
@@ -1103,7 +1108,7 @@ export class MemoryDO extends DurableObject<Env> {
     for (const m of newModels) this.createModel(m.name, m.description);
     const source = `import:${row.source}`;
     let vecs: number[][] = [];
-    if (notes.length) { try { vecs = await embed(this.env.AI, notes.map((n) => n.text)); } catch (e) { console.error('[import] embed failed', String(e)); } }
+    if (notes.length) { try { vecs = await this.importEmbed(notes.map((n) => n.text)); } catch (e) { console.error('[import] embed failed', String(e)); } }
     this.bulkLoad([], notes.map((n, i) => ({ text: n.text, timestamp: w.at, models: n.models, embedding: vecs[i], source })));
     await this.storeImportChunks(row.source, w.messages, w.at, c.source === 'chatgpt' ? 'ChatGPT' : 'Claude');
     const nextEarlier = [...earlier, ...notes.map((n) => n.text)].slice(-20);
@@ -1116,12 +1121,28 @@ export class MemoryDO extends DurableObject<Env> {
   }
 
   /** Keep the raw text of a window, in chunks with embeddings, for recall to fall back on. */
+  /** Embedding for import work: a longer wait than a request gets, and one retry. */
+  private async importEmbed(texts: string[]): Promise<number[][]> {
+    try { return await embed(this.env.AI, texts, 20_000); }
+    catch { return await embed(this.env.AI, texts, 30_000); }
+  }
+
+  /** Embed imported conversation chunks that are still missing one (a timeout during the import). How many are left. */
+  async reembedImportChunks(limit = 20): Promise<number> {
+    const rows = this.sql.exec<{ id: string; text: ArrayBuffer | string }>('SELECT id, text FROM import_chunks WHERE embedding IS NULL LIMIT ?', limit).toArray();
+    if (rows.length) {
+      const vecs = await this.importEmbed(rows.map((r) => this.open(r.text, 'import.chunk')));
+      rows.forEach((r, i) => this.sql.exec('UPDATE import_chunks SET embedding = ? WHERE id = ?', this.sealVec(vecs[i]!, 'import.vec'), r.id));
+    }
+    return this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM import_chunks WHERE embedding IS NULL').one().n;
+  }
+
   private async storeImportChunks(source: string, messages: ImportConversation['messages'], at: number, assistant: string): Promise<void> {
     const text = messages.map((m) => `${m.role === 'user' ? 'Person' : assistant}: ${m.text}`).join('\n\n');
     const chunks: string[] = [];
     for (let i = 0; i < text.length; i += 4000) chunks.push(text.slice(i, i + 4000));
     let vecs: number[][] = [];
-    try { vecs = await embed(this.env.AI, chunks); } catch (e) { console.error('[import] chunk embed failed', String(e)); }
+    try { vecs = await this.importEmbed(chunks); } catch (e) { console.error('[import] chunk embed failed', String(e)); }
     chunks.forEach((t, i) => this.sql.exec('INSERT INTO import_chunks (id, source, at, text, embedding) VALUES (?, ?, ?, ?, ?)',
       crypto.randomUUID(), source, at, this.seal(t, 'import.chunk'), vecs[i] ? this.sealVec(vecs[i]!, 'import.vec') : null));
   }
