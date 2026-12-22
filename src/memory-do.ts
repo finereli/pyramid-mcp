@@ -67,6 +67,8 @@ export const KEY_HEADER = 'x-pyramid-key';
 
 /** How long an unlocked vault stays in memory after the last request that carried the key. */
 const VAULT_TTL_MS = 10 * 60 * 1000;
+/** Bump to rebuild every memory's summaries once, on its next unlock (upgradeSummaries). */
+const SUMMARY_VERSION = '2';
 
 /** Thrown when an encrypted pyramid is used without the person's key. */
 export class LockedError extends Error {
@@ -417,6 +419,7 @@ export class MemoryDO extends DurableObject<Env> {
     await this.resumeImport();
     const rb = this.getConfig('rebuild_state');
     if (rb && JSON.parse(rb).state === 'paused') { this.setConfig('rebuild_state', JSON.stringify({ ...JSON.parse(rb), state: 'running' })); await this.ctx.storage.setAlarm(Date.now() + 100); }
+    await this.upgradeSummaries();
     // Chunks an import couldn't embed (a timeout) get another try, in the background.
     if (this.importState()?.state === 'done' && this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM import_chunks WHERE embedding IS NULL').one().n > 0) {
       this.ctx.waitUntil(this.reembedImportChunks(40).catch((e) => console.error('[import] chunk re-embed failed', String(e))));
@@ -728,7 +731,7 @@ export class MemoryDO extends DurableObject<Env> {
   async startRebuild(opts: { model?: 'qwen' | 'haiku'; prompt?: 'context' | 'plain' } = {}): Promise<{ ok: boolean; summaries: number; model: string; prompt: string }> {
     this.v();
     // The experiment's switches, kept for this memory's summaries from now on.
-    const model = opts.model ?? 'haiku', prompt = opts.prompt ?? 'plain';
+    const model = opts.model ?? 'haiku', prompt = opts.prompt ?? 'context';
     this.setConfig('synth_model', model);
     this.setConfig('synth_prompt', prompt);
     let n = 0;
@@ -736,6 +739,22 @@ export class MemoryDO extends DurableObject<Env> {
     this.setConfig('rebuild_state', JSON.stringify({ state: 'running', started: Date.now(), dropped: n }));
     await this.ctx.storage.setAlarm(Date.now() + 100);
     return { ok: true, summaries: n, model, prompt };
+  }
+
+  /**
+   * Summaries written before SUMMARY_VERSION get rebuilt once, the first time the vault opens
+   * after a deploy that raises it (the notes are sealed, so it can't happen any sooner).
+   * v2: Haiku with the context prompt. A memory already on those settings just gets the stamp.
+   */
+  private async upgradeSummaries(): Promise<void> {
+    if (this.getConfig('summary_version') === SUMMARY_VERSION) return;
+    this.setConfig('summary_version', SUMMARY_VERSION);
+    const rb = this.getConfig('rebuild_state');
+    if (rb && JSON.parse(rb).state === 'running') return;
+    if (this.getConfig('synth_model') === 'haiku' && this.getConfig('synth_prompt') === 'context') return;
+    if (this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM summaries').one().n === 0) return;
+    const r = await this.startRebuild();
+    console.log('[rebuild] upgrading summaries', { to: SUMMARY_VERSION, dropped: r.summaries });
   }
 
   rebuildStatus(): { state: string; dropped?: number; summaries: number; started?: number; finished?: number } {
@@ -1606,9 +1625,9 @@ export class MemoryDO extends DurableObject<Env> {
     const model = this.getModelById(modelId);
     if (!model || isAgentWritten(model.name)) return result;
     let calls = 0;
-    // Testing on one memory ('synth_prompt' = 'context'): each summary also gets the earlier
-    // summaries the reader will already have read (the cover entries that end before it starts).
-    const withContext = this.getConfig('synth_prompt') === 'context';
+    // Each summary also gets the earlier summaries the reader will already have read (the cover
+    // entries that end before it starts), so it writes what its window adds. 'plain' turns it off.
+    const withContext = this.getConfig('synth_prompt') !== 'plain';
     const contextBefore = (start: number, exclude: string[] = []) => withContext
       ? pickContext(this.listSummariesForModel(modelId).filter(s => s.endTimestamp <= start && !exclude.includes(s.id)))
       : undefined;

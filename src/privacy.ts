@@ -21,7 +21,7 @@ const BODY = `
 
 <h2>What it keeps</h2>
 <p>The notes your agents write as you talk, the summaries made from them, the names and descriptions of the topics they're filed under, each agent's self-portrait, and the embeddings used to search them. Each person's memory is a separate database at Cloudflare.</p>
-<p>To make the summaries and the search, Pyramid sends the text of your notes to AI models that Cloudflare runs (Workers AI), the same company that hosts the service. Cloudflare doesn't use that text to train models.</p>
+<p>To write the summaries, Pyramid sends the text of your notes to Claude Haiku, Anthropic's model, through OpenRouter, with OpenRouter's setting that rules out providers who keep or train on the data. To make the search, it sends the same text to a model that Cloudflare runs (Workers AI), the same company that hosts the service. Neither Anthropic nor Cloudflare uses that text to train models.</p>
 
 <h2>Encryption</h2>
 <p>All of that is encrypted with AES-256-GCM before it's stored, under a key of its own. That key is stored only locked by your personal key, which comes from the login service when you sign in and is never stored. Dates, counts and the links between notes and topics stay readable, so someone with access to the database could see how much you use Pyramid and when, but not what any note says.</p>

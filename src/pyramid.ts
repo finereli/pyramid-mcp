@@ -88,8 +88,8 @@ const COMMON_RULES = `Rules that apply at every tier:
 /**
  * How the summaries are read, for prompts that get the earlier summaries as context. When an
  * agent loads a model it reads the summaries in order, oldest and broadest first, then the newest
- * notes word for word, so each summary is read right after the ones before it. Being tested on
- * one memory (the 'synth_prompt' config) before it becomes the default.
+ * notes word for word, so each summary is read right after the ones before it. On by default;
+ * a memory's 'synth_prompt' config set to 'plain' turns it off.
  */
 export const CONTEXT_RULE = `- How this summary is read: when an agent loads this model, it reads the summaries in order, oldest and broadest first, then the newest notes word for word. Yours will sit right after the earlier summaries shown as context. Use them to understand what came before, and write what this window adds; don't repeat what they already say.`;
 
