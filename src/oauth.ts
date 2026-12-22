@@ -25,7 +25,7 @@ import { privacyResponse, PRIVACY_PATH } from './privacy.js';
 import { guideResponse } from './guides.js';
 import { connectResponse } from './connect-page.js';
 import { importHandler } from './import/server.js';
-import { countVisit, rememberEmail } from './stats.js';
+import { countVisit, emailOf, rememberEmail } from './stats.js';
 import { AGENT_HEADER, DEFAULT_AGENT, agentForClient, isValidAgent } from './agents.js';
 import { KEY_HEADER } from './memory-do.js';
 import { redeemWithKey } from './login-key';
@@ -134,7 +134,7 @@ export const loginAuthHandler = {
 export const mcpApiHandler = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
-    if (url.pathname !== '/mcp') return new Response('Not found', { status: 404 });
+    if (url.pathname !== '/mcp' && !url.pathname.startsWith('/owner/')) return new Response('Not found', { status: 404 });
     const props = (ctx as unknown as { props?: { userId?: string; agent?: string; key?: string } }).props;
     const userId = props?.userId;
     if (!userId) {
@@ -147,6 +147,16 @@ export const mcpApiHandler = {
         status: 401,
         headers: { 'www-authenticate': 'Bearer error="invalid_token", error_description="sign in again"' },
       });
+    }
+    // Owner actions on their own memory, for the people IMPORT_ALLOW names (testing): rebuild
+    // every summary from the notes (POST), or see how far it got (GET).
+    if (url.pathname === '/owner/rebuild-summaries') {
+      const allowed = (env.IMPORT_ALLOW ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+      const email = (await emailOf(env, userId))?.toLowerCase();
+      if (!allowed.includes(userId.toLowerCase()) && !(email && allowed.includes(email))) return new Response('Not allowed', { status: 403 });
+      const stub = env.MEMORY_DO.get(env.MEMORY_DO.idFromName(userId));
+      if ((await stub.unlock(props.key)) !== 'ok') return new Response('Wrong key', { status: 403 });
+      return Response.json(request.method === 'POST' ? await stub.startRebuild() : await stub.rebuildStatus());
     }
     // Grants from before agents carry none: they're DEFAULT_AGENT. Always
     // overwrite the header so a client can't name its own agent.

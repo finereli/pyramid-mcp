@@ -47,6 +47,11 @@ export class StatsDO extends DurableObject<StatsEnv> {
     this.ctx.storage.sql.exec(`INSERT INTO people VALUES (?, ?, ?, ?) ON CONFLICT (sub) DO UPDATE SET email = excluded.email, last_seen = excluded.last_seen`, sub, email, now, now);
   }
 
+  /** The address one person signed in with, if we have it. */
+  emailFor(sub: string): string | null {
+    return this.ctx.storage.sql.exec<{ email: string }>(`SELECT email FROM people WHERE sub = ?`, sub).toArray()[0]?.email ?? null;
+  }
+
   /** Everyone's address, oldest first. For the operator only (/admin/emails). */
   emails(): { sub: string; email: string; first_seen: string; last_seen: string }[] {
     return this.ctx.storage.sql.exec<{ sub: string; email: string; first_seen: string; last_seen: string }>(`SELECT sub, email, first_seen, last_seen FROM people ORDER BY first_seen`).toArray();
@@ -112,6 +117,8 @@ export async function rememberEmail(env: StatsEnv, sub: string, email: string | 
   if (!env.STATS_DO || !e) return;
   try { await stats(env).remember(sub, e); } catch (err) { console.error('stats:remember', String(err)); }
 }
+
+export const emailOf = (env: StatsEnv, sub: string) => (env.STATS_DO ? stats(env).emailFor(sub) : Promise.resolve(null));
 
 export const emailList = (env: StatsEnv) => stats(env).emails();
 

@@ -415,6 +415,8 @@ export class MemoryDO extends DurableObject<Env> {
     this.vaultKey = keyB64;
     this.vaultUntil = Date.now() + VAULT_TTL_MS;
     await this.resumeImport();
+    const rb = this.getConfig('rebuild_state');
+    if (rb && JSON.parse(rb).state === 'paused') { this.setConfig('rebuild_state', JSON.stringify({ ...JSON.parse(rb), state: 'running' })); await this.ctx.storage.setAlarm(Date.now() + 100); }
     // Chunks an import couldn't embed (a timeout) get another try, in the background.
     if (this.importState()?.state === 'done' && this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM import_chunks WHERE embedding IS NULL').one().n > 0) {
       this.ctx.waitUntil(this.reembedImportChunks(40).catch((e) => console.error('[import] chunk re-embed failed', String(e))));
@@ -705,7 +707,51 @@ export class MemoryDO extends DurableObject<Env> {
     if (mode === 'fail') throw new Error('stub synthesis failure');
     if (mode === 'slow') { await new Promise(r => setTimeout(r, 20)); return stubSynthesize(job); } // yields like a real call
     if (mode) return stubSynthesize(job);
+    // Haiku writes the summaries where the OpenRouter key is bound (the hosted copy): it kept to
+    // the facts where Qwen invented relationships and kept re-describing the person. Qwen on
+    // Workers AI stays the fallback, and the default for a self-hosted copy with no key.
+    if (this.env.OPENROUTER_API_KEY) {
+      try {
+        const r = await importModelCall(await this.env.OPENROUTER_API_KEY.get(), job.system, job.user, { maxTokens: job.maxTokens, title: 'Pyramid summaries' });
+        console.log('[synth] haiku', { kind: job.kind, tier: job.tier, in: r.inputTokens, out: r.outputTokens });
+        return r.text.trim();
+      } catch (e) {
+        console.error('[synth] haiku failed, using Qwen', String(e));
+      }
+    }
     return synthesize(this.env.AI, job.system, job.user, { maxTokens: job.maxTokens });
+  }
+
+  // ---------- Rebuilding summaries (an owner's request; docs/IMPORT.md) ----------
+
+  /** Drop every summary and let the pyramids regrow from the notes, in alarm steps. Needs the vault open. */
+  async startRebuild(): Promise<{ ok: boolean; summaries: number }> {
+    this.v();
+    let n = 0;
+    for (const m of this.listModels(true)) n += this.unsummarizeModel(m.name).summaries ?? 0;
+    this.setConfig('rebuild_state', JSON.stringify({ state: 'running', started: Date.now(), dropped: n }));
+    await this.ctx.storage.setAlarm(Date.now() + 100);
+    return { ok: true, summaries: n };
+  }
+
+  rebuildStatus(): { state: string; dropped?: number; summaries: number; started?: number; finished?: number } {
+    const raw = this.getConfig('rebuild_state');
+    const st = raw ? JSON.parse(raw) : { state: 'none' };
+    return { ...st, summaries: this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM summaries').one().n };
+  }
+
+  /** One rebuild step from the alarm. True while there's more to do. */
+  private async rebuildStep(): Promise<boolean> {
+    const raw = this.getConfig('rebuild_state');
+    if (!raw) return false;
+    const st = JSON.parse(raw) as { state: string; finished?: number };
+    if (st.state !== 'running') return false;
+    if (this.isEncrypted() && !this.activeVault()) { st.state = 'paused'; this.setConfig('rebuild_state', JSON.stringify(st)); return false; }
+    if (this.vault) this.vaultUntil = Date.now() + VAULT_TTL_MS;
+    const r = await this.advanceAll({ maxCalls: 6 });
+    if (!r.remaining) { st.state = 'done'; st.finished = Date.now(); }
+    this.setConfig('rebuild_state', JSON.stringify(st));
+    return r.remaining;
   }
 
   private ensureSeedModels(): void {
@@ -1039,6 +1085,13 @@ export class MemoryDO extends DurableObject<Env> {
 
   /** One step of the import, then the next alarm. */
   override async alarm(): Promise<void> {
+    try {
+      if (await this.rebuildStep()) { await this.ctx.storage.setAlarm(Date.now() + 50); return; }
+    } catch (e) {
+      console.error('[rebuild] step failed', String(e));
+      await this.ctx.storage.setAlarm(Date.now() + 5000);
+      return;
+    }
     const st = this.importState();
     if (!st || st.state !== 'running') return;
     if (this.isEncrypted() && !this.activeVault()) { st.state = 'paused'; this.setImportState(st); return; }

@@ -67,7 +67,7 @@ export interface Env {
 const TEN_YEARS_SECONDS = 10 * 365 * 24 * 60 * 60;
 
 const oauthProvider = new OAuthProvider({
-  apiRoute: '/mcp',
+  apiRoute: ['/mcp', '/owner/'],
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   apiHandler: mcpApiHandler as any,
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

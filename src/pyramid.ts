@@ -83,6 +83,7 @@ const COMMON_RULES = `Rules that apply at every tier:
 - Factual discipline: never invent a number, name, date, or relationship that is not in the material. An omission is correct; a confabulation corrupts everything built on top of this.
 - Hold to the target length. Use it fully when the material is rich - ten substantive observations deserve the whole budget, and leaving specifics out to come in short is a loss, not a virtue. Shorter is fine only when the material is genuinely thin.
 - Prefer concrete events, decisions, numbers, and names over characterizations. "Decided on May 10 to sell the house" beats "navigated major life decisions"; "closed Cristi at $4K/mo + 10%" beats "made progress on partnerships". At higher tiers this matters most: compress by dropping lesser events, not by turning events into adjectives.
+- The reader is the agent who serves this person and already knows who they are. Don't open by describing them (age, origin, labels); start with what happened.
 - Output ONLY the summary prose. No preamble, no headers, no closing line that sums up "overall" or speculates about the future.`;
 
 export const TIER0_SYSTEM = `You are the compression step in a pyramid memory system. You compress a batch of raw observations into one tier-0 summary for a SINGLE mental model.

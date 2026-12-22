@@ -11,10 +11,10 @@ export const IMPORT_MODEL = 'anthropic/claude-haiku-5.5';
 /** A Secrets Store binding: the value is read asynchronously. */
 export interface SecretBinding { get(): Promise<string> }
 
-export async function importModelCall(key: string, system: string, user: string, opts: { maxTokens?: number; model?: string } = {}): Promise<{ text: string; inputTokens: number; outputTokens: number }> {
+export async function importModelCall(key: string, system: string, user: string, opts: { maxTokens?: number; model?: string; title?: string } = {}): Promise<{ text: string; inputTokens: number; outputTokens: number }> {
   const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
     method: 'POST',
-    headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', 'x-title': 'Pyramid import' },
+    headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', 'x-title': opts.title ?? 'Pyramid import' },
     body: JSON.stringify({
       model: opts.model ?? IMPORT_MODEL,
       max_tokens: opts.maxTokens ?? 2500,
