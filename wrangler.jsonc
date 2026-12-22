@@ -54,10 +54,10 @@
   ],
 
   // The model that writes imported notes (src/import/llm.ts): Claude Haiku through OpenRouter.
-  // The key lives in the account's Secrets Store; find the store with
+  // Pyramid's own OpenRouter key (its own spend and limit) lives in the account's Secrets Store; find the store with
   // `wrangler secrets-store store list --remote`.
   "secrets_store_secrets": [
-    { "binding": "OPENROUTER_API_KEY", "store_id": "7ba59b34686647f9919d85e570d385ca", "secret_name": "OPENROUTER_API_KEY" },
+    { "binding": "OPENROUTER_API_KEY", "store_id": "7ba59b34686647f9919d85e570d385ca", "secret_name": "PYRAMID_OPENROUTER_API_KEY" },
     // The import's done email (import/email.ts).
     { "binding": "RESEND_API_KEY", "store_id": "7ba59b34686647f9919d85e570d385ca", "secret_name": "RESEND_API_KEY" }
   ]
