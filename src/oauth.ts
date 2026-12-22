@@ -156,7 +156,9 @@ export const mcpApiHandler = {
       if (!allowed.includes(userId.toLowerCase()) && !(email && allowed.includes(email))) return new Response('Not allowed', { status: 403 });
       const stub = env.MEMORY_DO.get(env.MEMORY_DO.idFromName(userId));
       if ((await stub.unlock(props.key)) !== 'ok') return new Response('Wrong key', { status: 403 });
-      return Response.json(request.method === 'POST' ? await stub.startRebuild() : await stub.rebuildStatus());
+      const model = url.searchParams.get('model') === 'qwen' ? 'qwen' : 'haiku';
+      const prompt = url.searchParams.get('prompt') === 'context' ? 'context' : 'plain';
+      return Response.json(request.method === 'POST' ? await stub.startRebuild({ model, prompt }) : await stub.rebuildStatus());
     }
     // Grants from before agents carry none: they're DEFAULT_AGENT. Always
     // overwrite the header so a client can't name its own agent.

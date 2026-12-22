@@ -26,7 +26,7 @@ import { assistantId, type AssistantId } from './import/assistants.js';
 import { handleMcpRequest } from './mcp.js';
 import { synthesize, looksLikeReasoning } from './synth.js';
 import { embed, embedOne, EMBEDDING_DIM } from './embeddings.js';
-import { batchTier0, batchRollup, buildTier0Job, buildRollupJob, stubSynthesize, type SynthJob } from './pyramid.js';
+import { batchTier0, batchRollup, buildTier0Job, buildRollupJob, pickContext, stubSynthesize, type SynthJob } from './pyramid.js';
 import { AGENT_HEADER, CONVERSATION_HEADER, DEFAULT_AGENT, isSelfModel, isValidAgent, selfModelName } from './agents.js';
 import { createVault, openVault, personKey, vaultFromDek, SEAL_OVERHEAD, type Vault, type VaultRecord } from './vault';
 
@@ -710,7 +710,7 @@ export class MemoryDO extends DurableObject<Env> {
     // Haiku writes the summaries where the OpenRouter key is bound (the hosted copy): it kept to
     // the facts where Qwen invented relationships and kept re-describing the person. Qwen on
     // Workers AI stays the fallback, and the default for a self-hosted copy with no key.
-    if (this.env.OPENROUTER_API_KEY) {
+    if (this.env.OPENROUTER_API_KEY && this.getConfig('synth_model') !== 'qwen') {
       try {
         const r = await importModelCall(await this.env.OPENROUTER_API_KEY.get(), job.system, job.user, { maxTokens: job.maxTokens, title: 'Pyramid summaries' });
         console.log('[synth] haiku', { kind: job.kind, tier: job.tier, in: r.inputTokens, out: r.outputTokens });
@@ -725,13 +725,17 @@ export class MemoryDO extends DurableObject<Env> {
   // ---------- Rebuilding summaries (an owner's request; docs/IMPORT.md) ----------
 
   /** Drop every summary and let the pyramids regrow from the notes, in alarm steps. Needs the vault open. */
-  async startRebuild(): Promise<{ ok: boolean; summaries: number }> {
+  async startRebuild(opts: { model?: 'qwen' | 'haiku'; prompt?: 'context' | 'plain' } = {}): Promise<{ ok: boolean; summaries: number; model: string; prompt: string }> {
     this.v();
+    // The experiment's switches, kept for this memory's summaries from now on.
+    const model = opts.model ?? 'haiku', prompt = opts.prompt ?? 'plain';
+    this.setConfig('synth_model', model);
+    this.setConfig('synth_prompt', prompt);
     let n = 0;
     for (const m of this.listModels(true)) n += this.unsummarizeModel(m.name).summaries ?? 0;
     this.setConfig('rebuild_state', JSON.stringify({ state: 'running', started: Date.now(), dropped: n }));
     await this.ctx.storage.setAlarm(Date.now() + 100);
-    return { ok: true, summaries: n };
+    return { ok: true, summaries: n, model, prompt };
   }
 
   rebuildStatus(): { state: string; dropped?: number; summaries: number; started?: number; finished?: number } {
@@ -749,6 +753,9 @@ export class MemoryDO extends DurableObject<Env> {
     if (this.isEncrypted() && !this.activeVault()) { st.state = 'paused'; this.setConfig('rebuild_state', JSON.stringify(st)); return false; }
     if (this.vault) this.vaultUntil = Date.now() + VAULT_TTL_MS;
     const r = await this.advanceAll({ maxCalls: 6 });
+    // A restart while this step ran wins: don't write back the older state over it.
+    const now = this.getConfig('rebuild_state');
+    if (now !== raw) return true;
     if (!r.remaining) { st.state = 'done'; st.finished = Date.now(); }
     this.setConfig('rebuild_state', JSON.stringify(st));
     return r.remaining;
@@ -1599,6 +1606,12 @@ export class MemoryDO extends DurableObject<Env> {
     const model = this.getModelById(modelId);
     if (!model || isAgentWritten(model.name)) return result;
     let calls = 0;
+    // Testing on one memory ('synth_prompt' = 'context'): each summary also gets the earlier
+    // summaries the reader will already have read (the cover entries that end before it starts).
+    const withContext = this.getConfig('synth_prompt') === 'context';
+    const contextBefore = (start: number, exclude: string[] = []) => withContext
+      ? pickContext(this.listSummariesForModel(modelId).filter(s => s.endTimestamp <= start && !exclude.includes(s.id)))
+      : undefined;
 
     // Roll up every tier that has a full batch, climbing. Returns true if the
     // call budget ran out with work still pending.
@@ -1611,7 +1624,7 @@ export class MemoryDO extends DurableObject<Env> {
         }
         for (const children of groups) {
           if (calls >= maxCalls) return true;
-          const job = buildRollupJob(model, children, this.getTimezone());
+          const job = buildRollupJob(model, children, this.getTimezone(), contextBefore(Math.min(...children.map(c => c.startTimestamp)), children.map(c => c.id)));
           const text = checkSynthOutput(await this.runSynth(job)); calls++;
           await this.insertSummary(modelId, { tier: job.tier, text, startTimestamp: job.startTs, endTimestamp: job.endTs, sourceCount: children.length },
             job.sourceIds.map(id => ({ type: 'summary' as const, id })));
@@ -1625,7 +1638,7 @@ export class MemoryDO extends DurableObject<Env> {
     const { batches } = batchTier0(this.unsummarizedObservations(modelId));
     for (const batch of batches) {
       if (calls >= maxCalls) { result.remaining = true; return result; }
-      const job = buildTier0Job(model, batch, this.getTimezone());
+      const job = buildTier0Job(model, batch, this.getTimezone(), contextBefore(Math.min(...batch.map(o => o.timestamp))));
       const text = checkSynthOutput(await this.runSynth(job)); calls++;
       await this.insertSummary(modelId, { tier: 0, text, startTimestamp: job.startTs, endTimestamp: job.endTs, sourceCount: job.sourceIds.length },
         job.sourceIds.map(id => ({ type: 'observation' as const, id })));

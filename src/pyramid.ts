@@ -85,6 +85,35 @@ const COMMON_RULES = `Rules that apply at every tier:
 - Prefer concrete events, decisions, numbers, and names over characterizations. "Decided on May 10 to sell the house" beats "navigated major life decisions"; "closed Cristi at $4K/mo + 10%" beats "made progress on partnerships". At higher tiers this matters most: compress by dropping lesser events, not by turning events into adjectives.
 - Output ONLY the summary prose. No preamble, no headers, no closing line that sums up "overall" or speculates about the future.`;
 
+/**
+ * How the summaries are read, for prompts that get the earlier summaries as context. When an
+ * agent loads a model it reads the summaries in order, oldest and broadest first, then the newest
+ * notes word for word, so each summary is read right after the ones before it. Being tested on
+ * one memory (the 'synth_prompt' config) before it becomes the default.
+ */
+export const CONTEXT_RULE = `- How this summary is read: when an agent loads this model, it reads the summaries in order, oldest and broadest first, then the newest notes word for word. Yours will sit right after the earlier summaries shown as context. Use them to understand what came before, and write what this window adds; don't repeat what they already say.`;
+
+/** The earlier summaries a reader has already read when they reach this one, as a prompt block. */
+function contextBlock(context: SummaryRow[] | undefined, tz: string): string {
+  if (!context?.length) return '';
+  const body = context.map(s => `[${localRange(s.startTimestamp, s.endTimestamp, tz)} · tier ${s.tier}]\n${s.text}`).join('\n\n---\n\n');
+  return `What the reader has already read before this summary (the earlier summaries of this model, in the order they're loaded):
+${body}
+
+`;
+}
+
+/** The most recent of the earlier summaries that fit in `maxChars`, back in date order. */
+export function pickContext(earlier: SummaryRow[], maxChars = 5000): SummaryRow[] {
+  const out: SummaryRow[] = [];
+  let used = 0;
+  for (const s of [...earlier].sort((a, b) => b.endTimestamp - a.endTimestamp)) {
+    if (used + s.text.length > maxChars && out.length) break;
+    out.push(s); used += s.text.length;
+  }
+  return out.sort((a, b) => a.startTimestamp - b.startTimestamp);
+}
+
 export const TIER0_SYSTEM = `You are the compression step in a pyramid memory system. You compress a batch of raw observations into one tier-0 summary for a SINGLE mental model.
 
 The raw observations are preserved separately and stay searchable — you do not need to reproduce them. Your job is the first layer of lossy compression: keep what someone reading this model months from now would need, written so that a later step can compress it again without losing the thread. Every word that isn't earning its place makes that later step harder.
@@ -109,7 +138,7 @@ export interface SynthJob {
   sourceIds: string[];     // observation ids (tier0) or summary ids (rollup)
 }
 
-export function buildTier0Job(model: ModelRow, batch: ObservationRow[], tz = 'UTC'): SynthJob {
+export function buildTier0Job(model: ModelRow, batch: ObservationRow[], tz = 'UTC', context?: SummaryRow[]): SynthJob {
   const sorted = [...batch].sort((a, b) => a.timestamp - b.timestamp);
   const startTs = sorted[0]!.timestamp;
   const endTs = sorted[sorted.length - 1]!.timestamp;
@@ -119,14 +148,14 @@ export function buildTier0Job(model: ModelRow, batch: ObservationRow[], tz = 'UT
 Purpose: ${model.description ?? model.name}
 Window: ${localRange(startTs, endTs, tz)} (${sorted.length} observations)
 
-Observations, oldest first:
+${contextBlock(context, tz)}Observations, oldest first:
 ${body}
 
 Write a ~${target}-character tier-0 summary of this window through the "${model.name}" lens.`;
-  return { kind: 'tier0', tier: 0, system: TIER0_SYSTEM, user, maxTokens: ceilingTokensForTier(0), targetChars: target, startTs, endTs, sourceIds: sorted.map(o => o.id) };
+  return { kind: 'tier0', tier: 0, system: context ? `${TIER0_SYSTEM}\n${CONTEXT_RULE}` : TIER0_SYSTEM, user, maxTokens: ceilingTokensForTier(0), targetChars: target, startTs, endTs, sourceIds: sorted.map(o => o.id) };
 }
 
-export function buildRollupJob(model: ModelRow, children: SummaryRow[], tz = 'UTC'): SynthJob {
+export function buildRollupJob(model: ModelRow, children: SummaryRow[], tz = 'UTC', context?: SummaryRow[]): SynthJob {
   const sorted = [...children].sort((a, b) => a.startTimestamp - b.startTimestamp);
   const childTier = sorted[0]!.tier;
   const tier = childTier + 1;
@@ -138,11 +167,11 @@ export function buildRollupJob(model: ModelRow, children: SummaryRow[], tz = 'UT
 Purpose: ${model.description ?? model.name}
 Window: ${localRange(startTs, endTs, tz)} (${sorted.length} tier-${childTier} summaries)
 
-Summaries to compress, oldest first:
+${contextBlock(context, tz)}Summaries to compress, oldest first:
 ${body}
 
 Write a ~${target}-character tier-${tier} summary of this window through the "${model.name}" lens.`;
-  return { kind: 'rollup', tier, system: ROLLUP_SYSTEM, user, maxTokens: ceilingTokensForTier(tier), targetChars: target, startTs, endTs, sourceIds: sorted.map(s => s.id) };
+  return { kind: 'rollup', tier, system: context ? `${ROLLUP_SYSTEM}\n${CONTEXT_RULE}` : ROLLUP_SYSTEM, user, maxTokens: ceilingTokensForTier(tier), targetChars: target, startTs, endTs, sourceIds: sorted.map(s => s.id) };
 }
 
 /**
