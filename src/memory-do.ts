@@ -276,6 +276,20 @@ export class MemoryDO extends DurableObject<Env> {
         PRIMARY KEY (summary_id, source_id)
       );
       CREATE INDEX IF NOT EXISTS idx_ss_source ON summary_sources(source_type, source_id);
+      -- The summaries a rebuild replaces (startRebuild), shown for the stretch the new ones
+      -- don't cover yet, and dropped model by model as each one's new pyramid is done.
+      CREATE TABLE IF NOT EXISTS old_summaries (
+        id              TEXT PRIMARY KEY,
+        model_id        TEXT NOT NULL,
+        tier            INTEGER NOT NULL,
+        text            TEXT NOT NULL,
+        start_timestamp INTEGER NOT NULL,
+        end_timestamp   INTEGER NOT NULL,
+        source_count    INTEGER NOT NULL DEFAULT 0,
+        obs_count       INTEGER,
+        source_chars    INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_old_sum_model ON old_summaries(model_id);
       CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT);
       -- The agent's self-portrait: every version kept, newest is current. Only the agent writes it (edit_self).
       CREATE TABLE IF NOT EXISTS self_portrait (
@@ -735,7 +749,18 @@ export class MemoryDO extends DurableObject<Env> {
     this.setConfig('synth_model', model);
     this.setConfig('synth_prompt', prompt);
     let n = 0;
-    for (const m of this.listModels(true)) n += this.unsummarizeModel(m.name).summaries ?? 0;
+    for (const m of this.listModels(true)) {
+      // Rebuilt in place: the old cover stays readable until the new one reaches past it. A
+      // restart keeps the first rebuild's old summaries, not the half-built new ones.
+      if (this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM old_summaries WHERE model_id = ?', m.id).one().n === 0) {
+        this.sql.exec(
+          `INSERT INTO old_summaries (id, model_id, tier, text, start_timestamp, end_timestamp, source_count, obs_count, source_chars)
+           SELECT s.id, s.model_id, s.tier, s.text, s.start_timestamp, s.end_timestamp, s.source_count, s.obs_count, s.source_chars
+           FROM summaries s WHERE s.model_id = ?
+             AND NOT EXISTS (SELECT 1 FROM summary_sources up WHERE up.source_type = 'summary' AND up.source_id = s.id)`, m.id);
+      }
+      n += this.unsummarizeModel(m.name).summaries ?? 0;
+    }
     this.setConfig('rebuild_state', JSON.stringify({ state: 'running', started: Date.now(), dropped: n }));
     await this.ctx.storage.setAlarm(Date.now() + 100);
     return { ok: true, summaries: n, model, prompt };
@@ -771,11 +796,13 @@ export class MemoryDO extends DurableObject<Env> {
     if (st.state !== 'running') return false;
     if (this.isEncrypted() && !this.activeVault()) { st.state = 'paused'; this.setConfig('rebuild_state', JSON.stringify(st)); return false; }
     if (this.vault) this.vaultUntil = Date.now() + VAULT_TTL_MS;
-    const r = await this.advanceAll({ maxCalls: 6 });
+    // Every model at once (the model is an outside API); each one's own summaries stay in order,
+    // since each reads the ones before it.
+    const r = await this.advanceAll({ perModelCalls: 6, concurrency: 12 });
     // A restart while this step ran wins: don't write back the older state over it.
     const now = this.getConfig('rebuild_state');
     if (now !== raw) return true;
-    if (!r.remaining) { st.state = 'done'; st.finished = Date.now(); }
+    if (!r.remaining) { st.state = 'done'; st.finished = Date.now(); this.sql.exec('DELETE FROM old_summaries'); }
     this.setConfig('rebuild_state', JSON.stringify(st));
     return r.remaining;
   }
@@ -1495,6 +1522,14 @@ export class MemoryDO extends DurableObject<Env> {
       ).toArray() as Array<Record<string, unknown>>;
       summaries.push(...rows.map(r => ({ ...this.sumRow(r), covered: true })));
     }
+    // Mid-rebuild: the old summaries for the stretch the new ones haven't reached yet.
+    const newEnd = cover.reduce((mx, s) => Math.max(mx, s.endTimestamp), 0);
+    const old = this.sql.exec(
+      `SELECT id, tier, text, start_timestamp, end_timestamp, source_count, obs_count, source_chars
+       FROM old_summaries WHERE model_id = ? AND end_timestamp > ? ORDER BY start_timestamp ASC`,
+      modelId, newEnd,
+    ).toArray() as Array<Record<string, unknown>>;
+    summaries.push(...old.map(this.sumRow));
     const tail = this.listTailForModel(modelId, tailLimit); // newest first
     const observations: ObservationRow[] = [...tail];
     const need = verbatim - tail.length;
@@ -1679,23 +1714,38 @@ export class MemoryDO extends DurableObject<Env> {
    * `perModel[name].error` and the sweep continues; `remaining` stays true so
    * the loop retries it.
    */
-  async advanceAll(opts: { maxCalls?: number; model?: string } = {}): Promise<{ models: number; tier0: number; rollups: number; remaining: boolean; perModel: Record<string, AdvanceResult & { error?: string }> }> {
+  async advanceAll(opts: { maxCalls?: number; model?: string; perModelCalls?: number; concurrency?: number } = {}): Promise<{ models: number; tier0: number; rollups: number; remaining: boolean; perModel: Record<string, AdvanceResult & { error?: string }> }> {
     const models = opts.model ? [this.getModel(opts.model)].filter((m): m is ModelRow => !!m) : this.listModels(true);
     let budget = opts.maxCalls ?? Number.POSITIVE_INFINITY;
     const out = { models: models.length, tier0: 0, rollups: 0, remaining: false, perModel: {} as Record<string, AdvanceResult & { error?: string }> };
-    for (const m of models) {
-      if (budget <= 0) { out.remaining = true; break; }
+    const one = async (m: ModelRow, maxCalls: number) => {
       try {
-        const r = await this.advancePyramid(m.id, { maxCalls: budget });
-        budget -= r.tier0 + r.rollups;
+        const r = await this.advancePyramid(m.id, { maxCalls });
         out.tier0 += r.tier0; out.rollups += r.rollups;
         out.remaining = out.remaining || r.remaining;
         out.perModel[m.name] = r;
+        // This model's new pyramid is done: the old summaries a rebuild kept can go.
+        if (!r.remaining && !this.advancing.has(m.id)) this.sql.exec('DELETE FROM old_summaries WHERE model_id = ?', m.id);
+        return r.tier0 + r.rollups;
       } catch (e) {
         console.error(`[advanceAll] ${m.name} failed:`, e);
         out.perModel[m.name] = { tier0: 0, rollups: 0, remaining: true, error: String(e) };
         out.remaining = true;
+        return 0;
       }
+    };
+    if (opts.concurrency && opts.concurrency > 1) {
+      // Models are independent: run up to `concurrency` at once, each up to perModelCalls calls.
+      const queue = [...models];
+      const per = opts.perModelCalls ?? 4;
+      await Promise.all(Array.from({ length: Math.min(opts.concurrency, queue.length) }, async () => {
+        for (let m = queue.shift(); m; m = queue.shift()) await one(m, per);
+      }));
+      return out;
+    }
+    for (const m of models) {
+      if (budget <= 0) { out.remaining = true; break; }
+      budget -= await one(m, budget);
     }
     return out;
   }
@@ -2057,6 +2107,7 @@ export class MemoryDO extends DurableObject<Env> {
     this.sql.exec('DELETE FROM observations');
     this.sql.exec('DELETE FROM summary_sources');
     this.sql.exec('DELETE FROM summaries');
+    this.sql.exec('DELETE FROM old_summaries');
     this.sql.exec('DELETE FROM models');
     // The vault stays: a sealed pyramid never goes back to plain.
     this.sql.exec("DELETE FROM config WHERE key != 'vault'");
