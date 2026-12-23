@@ -533,7 +533,11 @@ const TOOLS: ToolDef[] = [
     description:
       'Size and shape of this memory store: counts of models, observations, and summaries, the text-length distribution of observations and summaries (min/max/mean/median/total chars, with a chars/4 token estimate), and per model what load_model would actually render (cover summaries + verbatim tail). Read-only. Use when asked how big memory is, or to sanity-check growth.',
     inputSchema: { type: 'object', properties: {} },
-    handler: async (memory) => formatStats(memory.getStats()),
+    handler: async (memory) => {
+      const rb = await memory.rebuildStatus();
+      const line = rb.state === 'none' ? '' : `\nSummaries rebuild: ${rb.state}${rb.started ? `, started ${new Date(rb.started).toISOString()}` : ''}${rb.finished ? `, finished ${new Date(rb.finished).toISOString()}` : ''}`;
+      return formatStats(await memory.getStats()) + line;
+    },
   },
 ];
 

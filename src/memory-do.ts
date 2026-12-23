@@ -399,7 +399,11 @@ export class MemoryDO extends DurableObject<Env> {
    * in one transaction with the vault record, so a pyramid is never half sealed.
    */
   async unlock(keyB64: string): Promise<'ok' | 'wrong-key'> {
-    if (this.vault && keyB64 === this.vaultKey) { this.vaultUntil = Date.now() + VAULT_TTL_MS; return 'ok'; }
+    if (this.vault && keyB64 === this.vaultKey) {
+      this.vaultUntil = Date.now() + VAULT_TTL_MS;
+      await this.resumeRebuild();
+      return 'ok';
+    }
     const key = personKey(keyB64);
     if (!key) return 'wrong-key';
     const raw = this.getConfig('vault');
@@ -431,14 +435,7 @@ export class MemoryDO extends DurableObject<Env> {
     this.vaultKey = keyB64;
     this.vaultUntil = Date.now() + VAULT_TTL_MS;
     await this.resumeImport();
-    const rb = this.getConfig('rebuild_state');
-    // A paused rebuild goes on; so does a running one whose alarm was lost (a reset mid-step).
-    const rbs = rb ? JSON.parse(rb).state : undefined;
-    if (rbs === 'paused' || (rbs === 'running' && (await this.ctx.storage.getAlarm()) === null)) {
-      this.setConfig('rebuild_state', JSON.stringify({ ...JSON.parse(rb!), state: 'running' }));
-      await this.ctx.storage.setAlarm(Date.now() + 100);
-      console.log('[rebuild] resumed', { was: rbs });
-    }
+    await this.resumeRebuild();
     await this.upgradeSummaries();
     // Chunks an import couldn't embed (a timeout) get another try, in the background.
     if (this.importState()?.state === 'done' && this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM import_chunks WHERE embedding IS NULL').one().n > 0) {
@@ -786,6 +783,17 @@ export class MemoryDO extends DurableObject<Env> {
     if (this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM summaries').one().n === 0) return;
     const r = await this.startRebuild();
     console.log('[rebuild] upgrading summaries', { to: SUMMARY_VERSION, dropped: r.summaries });
+  }
+
+  /** A paused rebuild goes on; so does a running one whose alarm was lost (a reset mid-step). */
+  private async resumeRebuild(): Promise<void> {
+    const rb = this.getConfig('rebuild_state');
+    const rbs = rb ? (JSON.parse(rb) as { state: string }).state : undefined;
+    if (rbs !== 'paused' && rbs !== 'running') return;
+    if (rbs === 'running' && (await this.ctx.storage.getAlarm()) !== null) return;
+    this.setConfig('rebuild_state', JSON.stringify({ ...JSON.parse(rb!), state: 'running' }));
+    await this.ctx.storage.setAlarm(Date.now() + 100);
+    console.log('[rebuild] resumed', { was: rbs });
   }
 
   rebuildStatus(): { state: string; dropped?: number; summaries: number; started?: number; finished?: number } {
