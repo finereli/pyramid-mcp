@@ -3,6 +3,8 @@
   "name": "pyramid-mcp",
   "main": "src/index.ts",
   "compatibility_date": "2025-05-01",
+  // Rebuilds run many summaries per alarm; the default 30s of CPU cut them off.
+  "limits": { "cpu_ms": 300000 },
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
 

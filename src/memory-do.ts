@@ -432,7 +432,13 @@ export class MemoryDO extends DurableObject<Env> {
     this.vaultUntil = Date.now() + VAULT_TTL_MS;
     await this.resumeImport();
     const rb = this.getConfig('rebuild_state');
-    if (rb && JSON.parse(rb).state === 'paused') { this.setConfig('rebuild_state', JSON.stringify({ ...JSON.parse(rb), state: 'running' })); await this.ctx.storage.setAlarm(Date.now() + 100); }
+    // A paused rebuild goes on; so does a running one whose alarm was lost (a reset mid-step).
+    const rbs = rb ? JSON.parse(rb).state : undefined;
+    if (rbs === 'paused' || (rbs === 'running' && (await this.ctx.storage.getAlarm()) === null)) {
+      this.setConfig('rebuild_state', JSON.stringify({ ...JSON.parse(rb!), state: 'running' }));
+      await this.ctx.storage.setAlarm(Date.now() + 100);
+      console.log('[rebuild] resumed', { was: rbs });
+    }
     await this.upgradeSummaries();
     // Chunks an import couldn't embed (a timeout) get another try, in the background.
     if (this.importState()?.state === 'done' && this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM import_chunks WHERE embedding IS NULL').one().n > 0) {
@@ -799,6 +805,7 @@ export class MemoryDO extends DurableObject<Env> {
     // Every model at once (the model is an outside API); each one's own summaries stay in order,
     // since each reads the ones before it.
     const r = await this.advanceAll({ perModelCalls: 6, concurrency: 12 });
+    console.log('[rebuild] step', { tier0: r.tier0, rollups: r.rollups, remaining: r.remaining });
     // A restart while this step ran wins: don't write back the older state over it.
     const now = this.getConfig('rebuild_state');
     if (now !== raw) return true;
