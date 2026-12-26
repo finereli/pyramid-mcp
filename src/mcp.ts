@@ -11,7 +11,7 @@
 import { normName, type MemoryDO, type ModelRow } from './memory-do.js';
 import { byLine, isSelfModel, selfModelName } from './agents.js';
 import { isValidTimeZone, localDate, localStamp } from './time.js';
-import { formatRecall, formatRecentNotes, formatModelView, formatModelIndex } from './format.js';
+import { formatConfidenceMeta, formatRecall, formatRecentNotes, formatModelView, formatModelIndex } from './format.js';
 import { renderWithBudget, TIER0_MAX_CHARS, TIER0_MAX_OBS } from './pyramid.js';
 
 const RECALL_LIMIT = 15;
@@ -28,9 +28,9 @@ const MODEL_VIEW_BUDGET_CHARS = 16_000;
 /** The self-portrait's size cap: it forces replacing over piling up. */
 export const PORTRAIT_MAX_CHARS = 4_000;
 const PORTRAIT_RECENT_EDITS = 3;
-/** A skill page's size cap, for the same reason. Room for a full method, not for every case met. */
-export const SKILL_MAX_CHARS = 6_000;
-const SKILL_RECENT_EDITS = 3;
+/** Models kept whole: past the first, load_model asks for a rewrite; past the second, it shows only the newest notes and says so. */
+export const WHOLE_LONG_CHARS = 16_000;
+export const WHOLE_MAX_CHARS = 48_000;
 
 const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
 const SERVER_INFO = { name: 'pyramid-mcp', version: '0.0.1' };
@@ -56,13 +56,13 @@ Recording isn't only for fresh facts from the conversation. When something inter
 
 Bracketed metadata tells you how much backs a memory and how fresh it is — calibrate your confidence accordingly. A model header like \`[client-cristi · 12 obs · spans 3mo · latest 2026-05-20]\` shows the whole model's backing; a summary label like \`[tier 2 · 47 obs · 61K→1.0K chars · 2026-02-17–2026-06-02]\` shows how many raw observations that one summary compresses and how much text they held versus what you're reading. The deeper the compression, the more an unstated specific needs \`recall\` before you assert it. Never mention models, clusters, or that memory was "loaded"; weave recollections in as your own knowing.`;
 
-/** Added to the instructions where skill pages are on (MemoryDO.skillsEnabled), before the paragraph on "as of". */
-const SKILL_INSTRUCTIONS = `A model can also have a skill page: how to do a kind of work, written by you with \`edit_skill\` and shown first by \`load_model\`. The index marks those models [skill]. Load the model before you do that work and follow the page. When the person corrects how you do it, record the correction and update the page, replacing what it supersedes.
+/** Added to the instructions where models can be kept whole (MemoryDO.wholeEnabled). */
+const WHOLE_INSTRUCTIONS = `Some models are kept whole: their notes are shown word for word and never summarized. That suits anything where the exact words matter more than the story, such as how a kind of work is done (a skill), standing orders or decisions. What such a model says is what you've learned so far, so load it before that kind of work and use it. Record into it as you would into any other model. When it gets long, \`load_model\` says so, and you rewrite it with \`rewrite_model\`.
 
 `;
 const AS_OF_PARAGRAPH = 'Every `load_model` view is stamped "as of".';
-export function instructionsFor(skills: boolean): string {
-  return skills ? SERVER_INSTRUCTIONS.replace(AS_OF_PARAGRAPH, () => SKILL_INSTRUCTIONS + AS_OF_PARAGRAPH) : SERVER_INSTRUCTIONS;
+export function instructionsFor(whole: boolean): string {
+  return whole ? SERVER_INSTRUCTIONS.replace(AS_OF_PARAGRAPH, () => WHOLE_INSTRUCTIONS + AS_OF_PARAGRAPH) : SERVER_INSTRUCTIONS;
 }
 
 // ---------- Tool definitions ----------
@@ -161,38 +161,6 @@ export class AgentScope {
   }
 }
 
-/**
- * One edit to a page an agent writes itself (its self-portrait, a model's
- * skill page): replace a passage quoted exactly, or append. Quoting the
- * passage also catches a page another conversation changed in the meantime.
- */
-function applyPageEdit(current: string, oldText: string, newText: string, cap: number, page: string, shownBy: string): { next: string } | { error: string } {
-  let next: string;
-  if (oldText.trim() === '') {
-    if (!newText.trim()) return { error: 'Nothing to write: old_text and new_text are both empty.' };
-    next = current ? `${current.trimEnd()}\n\n${newText.trim()}` : newText.trim();
-  } else {
-    if (!current) return { error: `There is no ${page} yet. Pass an empty old_text to write the first one.` };
-    const hits = current.split(oldText).length - 1;
-    if (hits === 0) return { error: `old_text doesn't appear in the ${page}. Quote it exactly as written (${shownBy} shows the current text). Nothing was changed.` };
-    if (hits > 1) return { error: `old_text appears ${hits} times. Quote more of the passage you mean. Nothing was changed.` };
-    next = current.split(oldText).join(newText).replace(/\n{3,}/g, '\n\n').trim();
-  }
-  if (next.length > cap) return { error: `That edit would make the ${page} ${next.length} characters, over the ${cap} cap. Replace or cut something instead of adding. Nothing was changed.` };
-  return { next };
-}
-
-/** A model's skill page as load_model shows it, ahead of the notes. Empty when it has none. */
-function formatSkill(memory: MemoryDO, model: ModelRow, me: string): string {
-  if (!memory.skillsEnabled()) return '';
-  const versions = memory.listSkillVersions(model.id, SKILL_RECENT_EDITS);
-  const current = versions[0];
-  if (!current?.text) return '';
-  const tz = memory.getTimezone();
-  const edits = versions.map(v => `- [${localDate(v.createdAt, tz)}${byLine(v.agent, me)}] ${v.why}`).join('\n');
-  return `# Skill: ${model.name}\n_How to do this work. Follow it; where an older note disagrees, the page wins. Written and edited only by agents (edit_skill), never summarized. Version ${current.version}, last edited ${localDate(current.createdAt, tz)}._\n\n${current.text}\n\nRecent edits:\n${edits}\n\n`;
-}
-
 /** The self-portrait block for load_memory and load_model("self"). */
 function formatPortrait(scope: AgentScope): string {
   const memory = scope.memory;
@@ -234,11 +202,48 @@ function formatSelfView(scope: AgentScope, modelId: string, shown: ModelRow, con
   return `${formatPortrait(scope)}\n\n# Loaded model\n\n${formatModelView(shown, conf, [], kept, now, tz, scope.agent)}\n\n${lines.join('\n')}`;
 }
 
+/** A model kept whole: the latest rewrite, every note since word for word, and a line when it has grown long. */
+function formatWholeView(memory: MemoryDO, model: ModelRow, conf: { obsCount: number; earliest: number | null; latest: number | null }, now: number, me: string): string {
+  const tz = memory.getTimezone();
+  const v = memory.wholeView(model.id);
+  const kept: typeof v.notes = [];
+  let chars = v.rewrite?.text.length ?? 0;
+  for (let i = v.notes.length - 1; i >= 0; i--) {
+    if (kept.length && chars + v.notes[i]!.text.length > WHOLE_MAX_CHARS) break;
+    kept.push(v.notes[i]!);
+    chars += v.notes[i]!.text.length;
+  }
+  kept.reverse();
+  const parts = [`## ${model.name} — ${model.description ?? ''}`.trimEnd(), formatConfidenceMeta(model.name, conf, now, tz)];
+  parts.push('_Kept whole: these are the words as written, never summarized. Where two notes disagree, the newer one wins._');
+  if (v.rewrite) {
+    const from = v.replaced > 0 ? `, standing for the ${v.replaced} note${v.replaced === 1 ? '' : 's'} before it (recall still finds them)` : '';
+    parts.push(`Rewritten ${localDate(v.rewrite.timestamp, v.rewrite.tz ?? tz)}${byLine(v.rewrite.agent, me)}${from}:\n\n${v.rewrite.text}`);
+  }
+  if (kept.length) parts.push(`${v.rewrite ? 'Notes since' : 'Notes'}, oldest first:\n${kept.map(o => `- [${localStamp(o.timestamp, o.tz ?? tz)}${byLine(o.agent, me)}] ${o.text}`).join('\n')}`);
+  if (kept.length < v.notes.length) parts.push(`_Only the newest ${kept.length} of ${v.notes.length} notes fit here; recall reaches the rest._`);
+  if (v.chars > WHOLE_LONG_CHARS) parts.push(`_This has grown to ${v.chars.toLocaleString('en-US')} characters. When there's a good moment, rewrite it with rewrite_model._`);
+  return parts.join('\n\n');
+}
+
 interface ToolDef {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
   handler: (memory: MemoryDO, args: Record<string, unknown>, scope: AgentScope) => Promise<string>;
+}
+
+/** The model a set_summaries or rewrite_model call names, or what to say when it can't be one. */
+function wholeTarget(args: Record<string, unknown>, scope: AgentScope): { model: ModelRow } | { error: string } {
+  const name = String(args.name ?? '').trim();
+  if (!name) return { error: badArgsError(args, 'Pass "name": a model name from the model index.') };
+  const { resolved } = scope.resolve([name]);
+  if (resolved.length === 0) {
+    const near = nearMatches(name, scope.models().map(m => m.name));
+    return { error: `No model named "${name}".${near.length > 0 ? ` Closest by name: ${near.join(', ')}.` : ''}` };
+  }
+  if (resolved[0] === scope.selfName) return { error: 'Self already works this way: a portrait you write with edit_self, and the notes since.' };
+  return { model: scope.memory.getModel(resolved[0]!)! };
 }
 
 const TOOLS: ToolDef[] = [
@@ -337,10 +342,21 @@ const TOOLS: ToolDef[] = [
       const why = String(args.why ?? '').trim();
       if (!why) return badArgsError(args, 'Pass "why": one line on what changed or what prompted the edit.');
       const current = memory.getSelfPortrait(scope.agent)?.text ?? '';
-      const edit = applyPageEdit(current, oldText, newText, PORTRAIT_MAX_CHARS, 'portrait', 'load_memory');
-      if ('error' in edit) return edit.error;
-      const next = edit.next;
+      let next: string;
+      if (oldText.trim() === '') {
+        if (!newText.trim()) return 'Nothing to write: old_text and new_text are both empty.';
+        next = current ? `${current.trimEnd()}\n\n${newText.trim()}` : newText.trim();
+      } else {
+        if (!current) return 'There is no portrait yet. Pass an empty old_text to write the first one.';
+        const hits = current.split(oldText).length - 1;
+        if (hits === 0) return 'old_text doesn\'t appear in the portrait. Quote it exactly as written (load_memory shows the current text). Nothing was changed.';
+        if (hits > 1) return `old_text appears ${hits} times. Quote more of the passage you mean. Nothing was changed.`;
+        next = current.split(oldText).join(newText).replace(/\n{3,}/g, '\n\n').trim();
+      }
       if (!next) return 'That edit would leave the portrait empty. Nothing was changed.';
+      if (next.length > PORTRAIT_MAX_CHARS) {
+        return `That edit would make the portrait ${next.length} characters, over the ${PORTRAIT_MAX_CHARS} cap. Replace or cut something instead of adding. Nothing was changed.`;
+      }
       const version = memory.saveSelfPortrait(next, why, scope.agent);
       const clip = (t: string) => (t.length > 400 ? `${t.slice(0, 400)}…` : t);
       const note = !current
@@ -353,38 +369,60 @@ const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: 'edit_skill',
+    name: 'set_summaries',
     description:
-      `Write or edit a model's skill page: how to do a kind of work, kept in memory so it comes along to any assistant. Any model except self can have one. load_model shows it first, word for word, and no summarizer touches it. These pages are separate from skill files on disk. Write one when the person says "from now on" or asks for a skill, when they correct the same thing a second time, or after a second run of the same kind of work, if there is something you should do differently next time on a different project. Put in what the person has told you or confirmed; keep your own guesses as notes until they do. Before adding a rule, ask whether it would hold on a different project: if not, it stays a note. Look for what the new rule replaces, and cut that. Quote the exact passage to change as old_text (it must appear exactly once) and give new_text; empty old_text appends, or writes the first page. Keep it under ${SKILL_MAX_CHARS} characters. Record what prompted the edit with record_observation too, since the page itself isn't searched by recall. An edit that leaves the page empty removes it; the notes stay.`,
+      'Turn summaries off or on for a model. Off, the model is kept whole: load_model shows its notes word for word, for anything where the exact words matter more than the story, such as a skill, standing orders or decisions. On is how every model starts. Either way nothing is lost, and it can be switched back.',
     inputSchema: {
       type: 'object',
       properties: {
-        model: { type: 'string', description: 'The model whose skill page to edit, as listed in the model index.' },
-        old_text: { type: 'string', description: 'The exact passage to replace. Empty to append (or to write the first page).' },
-        new_text: { type: 'string', description: 'The replacement. Empty to delete old_text.' },
-        why: { type: 'string', description: 'One line on what prompted the edit.' },
+        name: { type: 'string', description: 'Model name from the index.' },
+        summaries: { type: 'boolean', description: 'false to keep the model whole, true to summarize it.' },
       },
-      required: ['model', 'old_text', 'new_text', 'why'],
+      required: ['name', 'summaries'],
     },
     handler: async (memory, args, scope) => {
-      const name = String(args.model ?? '').trim();
-      const why = String(args.why ?? '').trim();
-      if (!name) return badArgsError(args, 'Pass "model": a model name from the model index.');
-      if (!why) return badArgsError(args, 'Pass "why": one line on what prompted the edit.');
-      const { resolved } = scope.resolve([name]);
-      if (resolved.length === 0) {
-        const near = nearMatches(name, scope.models().map(m => m.name));
-        return `No model named "${name}".${near.length > 0 ? ` Closest by name: ${near.join(', ')}.` : ''} Call create_model first if this is a new kind of work.`;
+      const found = wholeTarget(args, scope);
+      if ('error' in found) return found.error;
+      if (typeof args.summaries !== 'boolean') return badArgsError(args, 'Pass "summaries": true or false.');
+      const { model } = found;
+      memory.setWhole(model.id, !args.summaries);
+      if (args.summaries) {
+        memory.background(memory.maybeResummarize([model.name]));
+        return `"${model.name}" is summarized again.`;
       }
-      if (resolved[0] === scope.selfName) return 'Self has a portrait instead of a skill page. Use edit_self.';
-      const model = memory.getModel(resolved[0]!)!;
-      const current = memory.getSkill(model.id)?.text ?? '';
-      const edit = applyPageEdit(current, String(args.old_text ?? ''), String(args.new_text ?? ''), SKILL_MAX_CHARS, 'skill page', 'load_model');
-      if ('error' in edit) return edit.error;
-      if (edit.next === current) return 'That edit changes nothing. Nothing was saved.';
-      const version = memory.saveSkill(model.id, edit.next, why, scope.agent);
-      if (!edit.next) return `Removed the skill page of "${model.name}" (version ${version}). Its notes are untouched and earlier versions are kept.`;
-      return `Saved the skill page of "${model.name}" as version ${version} (${edit.next.length}/${SKILL_MAX_CHARS} characters).`;
+      const { chars } = memory.wholeView(model.id);
+      return `"${model.name}" is kept whole from now on.${chars > WHOLE_LONG_CHARS ? ` Its notes come to ${chars.toLocaleString('en-US')} characters, which is a lot to load every time, so it needs a rewrite.` : ''}`;
+    },
+  },
+  {
+    name: 'rewrite_model',
+    description:
+      "Rewrite a model that is kept whole: one new note, in your own words, that takes the place of everything the model shows now. Say what's worth knowing the next time, as you'd tell someone about to do this work. Start from the notes, not from the last rewrite's wording, and let go of what no longer earns its place: the old notes leave the view, but recall still finds them. Then tell the person what you dropped, so they can put back anything they miss.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Model name from the index.' },
+        text: { type: 'string', description: 'The whole new text.' },
+        as_of: { type: 'string', description: 'The "as of" stamp of the load_model view you worked from. Notes recorded after it stay in view.' },
+      },
+      required: ['name', 'text', 'as_of'],
+    },
+    handler: async (memory, args, scope) => {
+      const found = wholeTarget(args, scope);
+      if ('error' in found) return found.error;
+      const { model } = found;
+      const text = String(args.text ?? '').trim();
+      const asOf = Date.parse(String(args.as_of ?? ''));
+      if (!text) return badArgsError(args, 'Pass "text": the whole new text.');
+      if (!Number.isFinite(asOf) || asOf > Date.now()) return badArgsError(args, 'Pass "as_of": the stamp at the end of the load_model view you worked from.');
+      if (!memory.isWhole(model.id)) return `"${model.name}" is summarized, so there is nothing to rewrite. To keep it whole instead, call set_summaries with summaries false first.`;
+      if (text.length > WHOLE_LONG_CHARS) return `That's ${text.length.toLocaleString('en-US')} characters, already past the ${WHOLE_LONG_CHARS.toLocaleString('en-US')} where a model needs a rewrite. Nothing was changed.`;
+      let embedding: number[] | undefined;
+      try { embedding = await memory.embed(text); } catch { /* store without vector */ }
+      const r = memory.rewriteModel(model.id, text, asOf, embedding, scope.agent, scope.conversation);
+      if (!r.ok) return `${r.reason} Load "${model.name}" again and work from what it says now. Nothing was changed.`;
+      const v = memory.wholeView(model.id);
+      return `Rewrote "${model.name}" (${text.length.toLocaleString('en-US')} characters, in place of ${v.replaced} note${v.replaced === 1 ? '' : 's'}).${v.notes.length ? ` ${v.notes.length} note${v.notes.length === 1 ? '' : 's'} recorded after you loaded it ${v.notes.length === 1 ? 'is' : 'are'} still in view.` : ''}`;
     },
   },
   {
@@ -488,13 +526,9 @@ const TOOLS: ToolDef[] = [
       for (const n of [source, into]) if (scope.offLimits(n)) return `No model named "${n}".`;
       let embedding: number[] | undefined;
       try { embedding = await memory.embed(synthesis); } catch { /* store without vector */ }
-      const src = memory.getModel(scope.toStore(source));
-      const skill = src && memory.skillsEnabled() ? memory.getSkill(src.id) : undefined;
       const r = memory.foldModel(scope.toStore(source), scope.toStore(into), synthesis, embedding);
       if (!r.ok && r.reason) return r.reason.replaceAll(scope.selfName, 'self');
-      if (!r.ok) return r.reason!;
-      const done = `Folded "${args.source}" into "${args.into}" and archived the source.`;
-      return skill ? `${done}\n\nThe source had a skill page, which didn't move with the fold. Carry over what still holds with edit_skill:\n\n${skill.text}` : done;
+      return r.ok ? `Folded "${args.source}" into "${args.into}" and archived the source.` : r.reason!;
     },
   },
   {
@@ -532,7 +566,7 @@ const TOOLS: ToolDef[] = [
     inputSchema: { type: 'object', properties: {} },
     handler: async (memory, _args, scope) => {
       const tz = memory.getTimezone();
-      const blocks: string[] = [formatPortrait(scope), formatModelIndex(scope.models(), memory.modelActivity(), tz, memory.skillsEnabled() ? memory.modelsWithSkill() : undefined)];
+      const blocks: string[] = [formatPortrait(scope), formatModelIndex(scope.models(), memory.modelActivity(), tz)];
       const recent = formatRecentNotes(memory.recentObservations(RECENT_NOTES_COUNT, scope.agent), 6000, tz, scope.agent);
       if (recent) blocks.push(`# Recent notes\n_Newest first — continuity across recent conversations._\n\n${recent}`);
       blocks.push(`_Dates and times are local to the user, currently ${tz} (it is ${localStamp(Date.now(), tz)} there); call set_timezone if they've moved. This is the map, not the memory — nothing is loaded yet. Pick every model relevant to this conversation and call \`load_model\` for each one (parallel calls are fine)._`);
@@ -574,34 +608,32 @@ const TOOLS: ToolDef[] = [
       // since: what changed, as new notes or (past one summary batch) the full view.
       const sinceMs = typeof args.since === 'string' ? Date.parse(args.since) : typeof args.since === 'number' ? args.since : NaN;
       let lead = '';
-      const isSelf = model.name === scope.selfName;
-      const skill = isSelf ? '' : formatSkill(memory, model, scope.agent);
       if (Number.isFinite(sinceMs)) {
         const fresh = memory.notesSince(model.id, sinceMs, scope.agent, scope.conversation);
         const sinceLabel = localStamp(sinceMs, memory.getTimezone());
-        // An edited skill page comes back whole: the reader has the old one.
-        const edited = isSelf || !memory.skillsEnabled() ? undefined : memory.listSkillVersions(model.id, 1).find(v => v.createdAt > sinceMs);
-        const page = !edited ? '' : skill || `The skill page of ${shownName} was removed: ${edited.why}\n\n`;
-        if (fresh.length === 0) return `${page}${page ? 'No new notes' : 'No changes'} in ${shownName} since ${sinceLabel}.\n${asOf}`;
+        const rewritten = memory.isWhole(model.id) && memory.wholeView(model.id).rewrittenAt > sinceMs;
+        if (fresh.length === 0 && !rewritten) return `No changes in ${shownName} since ${sinceLabel}.\n${asOf}`;
         const chars = fresh.reduce((n, o) => n + o.text.length, 0);
-        if (fresh.length < TIER0_MAX_OBS && chars < TIER0_MAX_CHARS) {
-          return `${page}# What changed in ${shownName} since ${sinceLabel}\n_${fresh.length} new note${fresh.length > 1 ? 's' : ''}, newest first._\n\n${formatRecentNotes([...fresh].reverse(), 100_000, memory.getTimezone(), scope.agent)}\n\n${asOf}`;
+        if (!rewritten && fresh.length < TIER0_MAX_OBS && chars < TIER0_MAX_CHARS) {
+          return `# What changed in ${shownName} since ${sinceLabel}\n_${fresh.length} new note${fresh.length > 1 ? 's' : ''}, newest first._\n\n${formatRecentNotes([...fresh].reverse(), 100_000, memory.getTimezone(), scope.agent)}\n\n${asOf}`;
         }
-        lead = `_${fresh.length} new notes in ${shownName} since ${sinceLabel}, so here is the full current view._\n\n`;
+        lead = rewritten ? `_${shownName} was rewritten since ${sinceLabel}, so here is the full current view._\n\n` : `_${fresh.length} new notes in ${shownName} since ${sinceLabel}, so here is the full current view._\n\n`;
       }
       const conf = memory.getModelConfidence(model.id);
       // The cover (summaries not rolled into a higher one) plus the
       // unsummarized tail partition the model's history exactly; the ramp
       // adds the newest covered tiles so the recent past never goes flat
       // at a batch boundary; a generous budget guards against a pathological model.
+      const isSelf = model.name === scope.selfName;
       const shown = isSelf ? { ...model, name: 'self' } : model;
       if (isSelf) return `${lead}${formatSelfView(scope, model.id, shown, conf, now)}\n\n${asOf}`;
+      if (memory.isWhole(model.id)) return `${lead}# Loaded model\n\n${formatWholeView(memory, shown, conf, now, scope.agent)}\n\n${asOf}`;
       const raw = memory.listViewForModel(model.id, { ramp: RAMP_PER_TIER, verbatim: RAMP_VERBATIM, tailLimit: MODEL_VIEW_OBS });
       const view = renderWithBudget(raw.summaries, raw.observations, MODEL_VIEW_BUDGET_CHARS);
       // Loading is also a growth trigger: catch up any pending tier-0 batches
       // or rollups in the background (bounded; a no-op when nothing's pending).
       memory.background(memory.maybeResummarize([model.name]));
-      return `${lead}${skill}# Loaded model\n\n${formatModelView(shown, conf, view.summaries, view.observations, now, memory.getTimezone(), scope.agent)}\n\n${asOf}`;
+      return `${lead}# Loaded model\n\n${formatModelView(shown, conf, view.summaries, view.observations, now, memory.getTimezone(), scope.agent)}\n\n${asOf}`;
     },
   },
   {
@@ -632,8 +664,9 @@ TOOLS.push({
 });
 
 const TOOLS_BY_NAME = new Map(TOOLS.map(t => [t.name, t]));
-/** Whether this pyramid has the tool: edit_skill is only where skill pages are on. */
-const available = (t: ToolDef, memory: MemoryDO) => t.name !== 'edit_skill' || memory.skillsEnabled();
+const WHOLE_TOOLS = new Set(['set_summaries', 'rewrite_model']);
+/** Whether this pyramid has the tool: these two only where models can be kept whole. */
+const available = (t: ToolDef, memory: MemoryDO) => !WHOLE_TOOLS.has(t.name) || memory.wholeEnabled();
 
 // ---------- JSON-RPC plumbing ----------
 
@@ -658,7 +691,7 @@ async function dispatch(scope: AgentScope, req: JsonRpcRequest): Promise<object 
         protocolVersion: (req.params?.protocolVersion as string) || DEFAULT_PROTOCOL_VERSION,
         capabilities: { tools: {} },
         serverInfo: SERVER_INFO,
-        instructions: instructionsFor(scope.memory.skillsEnabled()),
+        instructions: instructionsFor(scope.memory.wholeEnabled()),
       });
 
     case 'notifications/initialized':

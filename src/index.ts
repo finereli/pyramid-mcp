@@ -55,7 +55,7 @@ export interface Env {
   /** "true" opens the import page to everyone; until then only the Google ids or sign-in emails in IMPORT_ALLOW (a secret, comma-separated) can import. */
   IMPORT_OPEN?: string;
   IMPORT_ALLOW?: string;
-  /** Whose pyramids have skill pages (MemoryDO.skillsEnabled): Google ids or MemoryDO ids, a secret, comma-separated. Unset means nobody. */
+  /** Whose pyramids can keep models whole (MemoryDO.wholeEnabled): Google ids or MemoryDO ids, a secret, comma-separated. Unset means nobody. Named for the skill pages this replaced. */
   SKILLS_ALLOW?: string;
   /** Resend, from the Secrets Store: the email when an import is done (import/email.ts). */
   RESEND_API_KEY?: { get(): Promise<string> };

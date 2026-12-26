@@ -10,7 +10,7 @@
  */
 
 /** The tables a dump holds, in an order that imports cleanly. */
-export const DUMP_TABLES = ['models', 'observations', 'observation_tags', 'summaries', 'summary_sources', 'self_portrait', 'skill_pages', 'config'] as const;
+export const DUMP_TABLES = ['models', 'observations', 'observation_tags', 'summaries', 'summary_sources', 'self_portrait', 'whole_models', 'config'] as const;
 
 /** One SQL literal. Blobs as X'hex'. */
 export function literal(v: unknown): string {

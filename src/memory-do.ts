@@ -51,7 +51,7 @@ interface ImportState {
   /** Set when timing began partway through (an import staged before it was counted). */
   partialTiming?: boolean;
 }
-type Field = 'obs.text' | 'sum.text' | 'model.desc' | 'portrait.text' | 'portrait.why' | 'skill.text' | 'skill.why' | 'obs.vec' | 'sum.vec' | 'import.conv' | 'import.earlier' | 'import.chunk' | 'import.vec' | 'import.email';
+type Field = 'obs.text' | 'sum.text' | 'model.desc' | 'portrait.text' | 'portrait.why' | 'skill.text' | 'obs.vec' | 'sum.vec' | 'import.conv' | 'import.earlier' | 'import.chunk' | 'import.vec' | 'import.email';
 const NAME = 'model.name';
 import { recoveryKeyId } from './recovery';
 import { DUMP_TABLES, importable, insertStatement, splitStatements } from './dump.js';
@@ -79,7 +79,7 @@ export class LockedError extends Error {
 const textLen = (col: string) => `(LENGTH(${col}) - CASE WHEN typeof(${col}) = 'blob' THEN ${SEAL_OVERHEAD} ELSE 0 END)`;
 
 export interface Env {
-  /** Whose pyramids have skill pages (skillsEnabled): Google ids or MemoryDO ids, comma-separated. */
+  /** Whose pyramids can keep models whole (wholeEnabled): Google ids or MemoryDO ids, comma-separated. */
   SKILLS_ALLOW?: string;
   MEMORY_DO: DurableObjectNamespace<MemoryDO>;
   AI: Ai;
@@ -112,8 +112,17 @@ export function isAgentWritten(name: string): boolean {
   return isSelfModel(name);
 }
 
-/** One version of a model's skill page. Empty text means the page was removed. `version` counts per model: 1, 2, 3. */
-export interface SkillVersion { version: number; text: string; why: string; agent: string; createdAt: number }
+/** A model kept whole, as load_model shows it: the latest rewrite, then the notes since. */
+export interface WholeView {
+  rewrite?: ObservationRow;
+  /** Notes the rewrite doesn't cover, oldest first. */
+  notes: ObservationRow[];
+  /** How many older notes the rewrite stands for. */
+  replaced: number;
+  /** When the rewrite was saved, to tell a reader with an older view that it changed. */
+  rewrittenAt: number;
+  chars: number;
+}
 export interface PortraitVersion { id: number; text: string; why: string; createdAt: number }
 
 export function isProtectedSeed(name: string): boolean {
@@ -232,6 +241,7 @@ export class MemoryDO extends DurableObject<Env> {
     // The conversation: an app names it (Slow Reader: reader and book); an MCP
     // client sends back the session id Pyramid gave it at initialize.
     const conversation = (request.headers.get(CONVERSATION_HEADER) || request.headers.get('mcp-session-id') || '').trim().slice(0, 128) || undefined;
+    this.adoptSkillPages();
     return handleMcpRequest(this, request, agent, conversation);
   }
 
@@ -302,17 +312,14 @@ export class MemoryDO extends DurableObject<Env> {
         why        TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
-      -- A model's skill page: how to do this kind of work, written by the agents (edit_skill), never by the
-      -- summarizer. Every version kept, newest is current, empty text means removed. Shared like the model is.
-      CREATE TABLE IF NOT EXISTS skill_pages (
-        id         INTEGER PRIMARY KEY AUTOINCREMENT,
-        model_id   TEXT NOT NULL,
-        text       TEXT NOT NULL,
-        why        TEXT NOT NULL,
-        agent      TEXT NOT NULL,
-        created_at INTEGER NOT NULL
+      -- Models kept whole: no summaries, notes shown word for word (set_summaries). A rewrite is a
+      -- note (source 'rewrite') that stands for every note recorded up to covers_until.
+      CREATE TABLE IF NOT EXISTS whole_models (
+        model_id     TEXT PRIMARY KEY,
+        rewrite_id   TEXT,
+        covers_until INTEGER NOT NULL DEFAULT 0,
+        rewritten_at INTEGER NOT NULL DEFAULT 0
       );
-      CREATE INDEX IF NOT EXISTS idx_skill_model ON skill_pages(model_id, id);
     `);
     // Add columns introduced after the initial schema, for DOs created earlier.
     try { this.sql.exec('ALTER TABLE models ADD COLUMN last_summarized_count INTEGER NOT NULL DEFAULT 0'); } catch { /* already present */ }
@@ -563,7 +570,6 @@ export class MemoryDO extends DurableObject<Env> {
       observations: r => ({ ...r, text: this.open(r.text, 'obs.text'), embedding: vec(r.embedding, 'obs.vec') }),
       summaries: r => ({ ...r, text: this.open(r.text, 'sum.text'), embedding: vec(r.embedding, 'sum.vec') }),
       self_portrait: r => ({ ...r, text: this.open(r.text, 'portrait.text'), why: this.open(r.why, 'portrait.why') }),
-      skill_pages: r => ({ ...r, text: this.open(r.text, 'skill.text'), why: this.open(r.why, 'skill.why') }),
     };
     for (const t of DUMP_TABLES) {
       let after = -1;
@@ -600,7 +606,7 @@ export class MemoryDO extends DurableObject<Env> {
     if (!opts.append && !statements.some(s => s.startsWith('INSERT INTO models'))) return { ok: false, reason: "that doesn't look like a Pyramid export" };
     this.ctx.storage.transactionSync(() => {
       if (!opts.append) {
-        for (const t of ['observation_tags', 'summary_sources', 'summaries', 'self_portrait', 'skill_pages', 'models']) this.sql.exec(`DELETE FROM ${t}`);
+        for (const t of ['observation_tags', 'summary_sources', 'summaries', 'self_portrait', 'whole_models', 'models']) this.sql.exec(`DELETE FROM ${t}`);
         this.setConfig('importing', String(Date.now()));
       }
       for (const s of statements) this.sql.exec(s);
@@ -641,8 +647,7 @@ export class MemoryDO extends DurableObject<Env> {
     return q("SELECT COUNT(*) AS c FROM models WHERE typeof(name) = 'text' OR typeof(description) = 'text'")
       + q("SELECT COUNT(*) AS c FROM observations WHERE typeof(text) = 'text' OR (embedding IS NOT NULL AND LENGTH(embedding) % 4 = 0)")
       + q("SELECT COUNT(*) AS c FROM summaries WHERE typeof(text) = 'text' OR (embedding IS NOT NULL AND LENGTH(embedding) % 4 = 0)")
-      + q("SELECT COUNT(*) AS c FROM self_portrait WHERE typeof(text) = 'text' OR typeof(why) = 'text'")
-      + q("SELECT COUNT(*) AS c FROM skill_pages WHERE typeof(text) = 'text' OR typeof(why) = 'text'");
+      + q("SELECT COUNT(*) AS c FROM self_portrait WHERE typeof(text) = 'text' OR typeof(why) = 'text'");
   }
 
   /** Seal every plain value. Idempotent: rows already sealed (blobs) are skipped. */
@@ -672,10 +677,6 @@ export class MemoryDO extends DurableObject<Env> {
     }
     for (const r of this.sql.exec("SELECT id, text, why FROM self_portrait WHERE typeof(text) = 'text'").toArray() as Array<{ id: number; text: string; why: string }>) {
       this.sql.exec('UPDATE self_portrait SET text = ?, why = ? WHERE id = ?', v.sealText(r.text, 'portrait.text'), v.sealText(r.why, 'portrait.why'), r.id);
-      rows++;
-    }
-    for (const r of this.sql.exec("SELECT id, text, why FROM skill_pages WHERE typeof(text) = 'text'").toArray() as Array<{ id: number; text: string; why: string }>) {
-      this.sql.exec('UPDATE skill_pages SET text = ?, why = ? WHERE id = ?', v.sealText(r.text, 'skill.text'), v.sealText(r.why, 'skill.why'), r.id);
       rows++;
     }
     return { rows };
@@ -774,6 +775,7 @@ export class MemoryDO extends DurableObject<Env> {
     this.setConfig('synth_prompt', prompt);
     let n = 0;
     for (const m of this.listModels(true)) {
+      if (this.isWhole(m.id)) continue; // not summarized; any old summaries wait in case it is again
       // Rebuilt in place: the old cover stays readable until the new one reaches past it. A
       // restart keeps the first rebuild's old summaries, not the half-built new ones.
       if (this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM old_summaries WHERE model_id = ?', m.id).one().n === 0) {
@@ -1691,6 +1693,7 @@ export class MemoryDO extends DurableObject<Env> {
   }
 
   private async advanceInner(modelId: string, opts: { maxCalls?: number }): Promise<AdvanceResult> {
+    if (this.isWhole(modelId)) return { tier0: 0, rollups: 0, remaining: false };
     const maxCalls = opts.maxCalls ?? Number.POSITIVE_INFINITY;
     const result: AdvanceResult = { tier0: 0, rollups: 0, remaining: false };
     const model = this.getModelById(modelId);
@@ -1829,7 +1832,7 @@ export class MemoryDO extends DurableObject<Env> {
   recentObservations(limit = 30, agent?: string): ObservationRow[] {
     const vis = this.visibleTo(agent);
     const rows = this.sql.exec(
-      `SELECT o.id, o.text, o.timestamp, o.source, o.tz, o.agent FROM observations o WHERE ${vis.where} ORDER BY o.timestamp DESC, o.rowid DESC LIMIT ?`,
+      `SELECT o.id, o.text, o.timestamp, o.source, o.tz, o.agent FROM observations o WHERE ${vis.where} AND o.source != 'rewrite' ORDER BY o.timestamp DESC, o.rowid DESC LIMIT ?`,
       ...vis.args, limit,
     ).toArray() as Array<Record<string, unknown>>;
     return rows.map(this.obsRow);
@@ -2080,6 +2083,10 @@ export class MemoryDO extends DurableObject<Env> {
 
   /** What load_model would render for a model (cover + ramp + tail), measured on the real view. */
   private viewSize(modelId: string): { viewSummaries: number; viewObservations: number; viewChars: number; viewTokens: number } {
+    if (this.isWhole(modelId)) {
+      const w = this.wholeView(modelId);
+      return { viewSummaries: 0, viewObservations: w.notes.length + (w.rewrite ? 1 : 0), viewChars: w.chars, viewTokens: Math.round(w.chars / 4) };
+    }
     const v = this.listViewForModel(modelId);
     const chars = v.summaries.reduce((n, s) => n + s.text.length, 0) + v.observations.reduce((n, o) => n + o.text.length, 0);
     return { viewSummaries: v.summaries.length, viewObservations: v.observations.length, viewChars: chars, viewTokens: Math.round(chars / 4) };
@@ -2138,43 +2145,80 @@ export class MemoryDO extends DurableObject<Env> {
     return row.id;
   }
 
-  // ---------- Skill pages ----------
+  // ---------- Models kept whole ----------
 
-  private skillsOn?: boolean;
+  private wholeOn?: boolean;
   /**
-   * Whether this pyramid has skill pages yet (SKILLS_ALLOW). Decided here, from
-   * the object's own id, so every way in (MCP, the apps' API) agrees and no
-   * request can claim it. Off, nothing an agent sees mentions them.
+   * Whether this pyramid can keep models whole yet (SKILLS_ALLOW). Decided here,
+   * from the object's own id, so every way in (MCP, the apps' API) agrees and no
+   * request can claim it. Off, nothing an agent sees mentions it.
    */
-  skillsEnabled(): boolean {
-    return (this.skillsOn ??= (this.env.SKILLS_ALLOW ?? '').split(',').map(s => s.trim()).filter(Boolean)
+  wholeEnabled(): boolean {
+    return (this.wholeOn ??= (this.env.SKILLS_ALLOW ?? '').split(',').map(s => s.trim()).filter(Boolean)
       .some(who => who === this.ctx.id.toString() || this.env.MEMORY_DO.idFromName(who).equals(this.ctx.id)));
   }
 
-  /** A model's skill page versions, newest first, removals included. */
-  listSkillVersions(modelId: string, limit: number): SkillVersion[] {
-    const total = (this.sql.exec('SELECT COUNT(*) AS c FROM skill_pages WHERE model_id = ?', modelId).one() as { c: number }).c;
-    return (this.sql.exec('SELECT text, why, agent, created_at FROM skill_pages WHERE model_id = ? ORDER BY id DESC LIMIT ?', modelId, limit)
-      .toArray() as Array<{ text: string; why: string; agent: string; created_at: number }>)
-      .map((r, i) => ({ version: total - i, text: this.open(r.text, 'skill.text'), why: this.open(r.why, 'skill.why'), agent: r.agent, createdAt: r.created_at }));
+  isWhole(modelId: string): boolean {
+    return this.wholeEnabled() && this.sql.exec('SELECT 1 FROM whole_models WHERE model_id = ?', modelId).toArray().length > 0;
   }
 
-  /** A model's current skill page, or undefined when it has none (never written, or removed). */
-  getSkill(modelId: string): SkillVersion | undefined {
-    const current = this.listSkillVersions(modelId, 1)[0];
-    return current?.text ? current : undefined;
+  /** Keep a model whole, or summarize it again. Notes, rewrites and existing summaries all stay in the store. */
+  setWhole(modelId: string, whole: boolean): void {
+    if (whole) this.sql.exec('INSERT OR IGNORE INTO whole_models (model_id) VALUES (?)', modelId);
+    else this.sql.exec('DELETE FROM whole_models WHERE model_id = ?', modelId);
   }
 
-  /** Store a new version as the model's current skill page. Empty text removes the page. */
-  saveSkill(modelId: string, text: string, why: string, agent: string = DEFAULT_AGENT): number {
-    this.sql.exec('INSERT INTO skill_pages (model_id, text, why, agent, created_at) VALUES (?, ?, ?, ?, ?)', modelId, this.seal(text, 'skill.text'), this.seal(why, 'skill.why'), agent, Date.now());
-    return (this.sql.exec('SELECT COUNT(*) AS c FROM skill_pages WHERE model_id = ?', modelId).one() as { c: number }).c;
+  wholeView(modelId: string): WholeView {
+    const w = this.sql.exec('SELECT rewrite_id, covers_until, rewritten_at FROM whole_models WHERE model_id = ?', modelId).toArray()[0] as { rewrite_id: string | null; covers_until: number; rewritten_at: number } | undefined;
+    const until = w?.covers_until ?? 0, id = w?.rewrite_id ?? '';
+    const cols = 'o.id, o.text, o.timestamp, o.source, o.tz, o.agent';
+    const rewrite = id ? this.sql.exec(`SELECT ${cols} FROM observations o WHERE o.id = ?`, id).toArray()[0] as Record<string, unknown> | undefined : undefined;
+    const notes = (this.sql.exec(
+      `SELECT ${cols} FROM observations o JOIN observation_tags t ON t.observation_id = o.id
+       WHERE t.model_id = ? AND COALESCE(o.recorded_at, o.timestamp) > ? AND o.id != ?
+       ORDER BY o.timestamp ASC, o.rowid ASC`, modelId, until, id).toArray() as Array<Record<string, unknown>>).map(this.obsRow);
+    const total = (this.sql.exec('SELECT COUNT(*) AS c FROM observation_tags WHERE model_id = ?', modelId).one() as { c: number }).c;
+    const first = rewrite ? this.obsRow(rewrite) : undefined;
+    return { rewrite: first, notes, replaced: first ? total - notes.length - 1 : 0, rewrittenAt: w?.rewritten_at ?? 0, chars: (first?.text.length ?? 0) + notes.reduce((n, o) => n + o.text.length, 0) };
   }
 
-  /** The ids of the models that have a skill page now, for the index. */
-  modelsWithSkill(): Set<string> {
-    const rows = this.sql.exec('SELECT model_id, text FROM skill_pages WHERE id IN (SELECT MAX(id) FROM skill_pages GROUP BY model_id)').toArray() as Array<{ model_id: string; text: string }>;
-    return new Set(rows.filter(r => this.open(r.text, 'skill.text')).map(r => r.model_id));
+  /**
+   * Replace what a whole model shows with one new note. It stands for the notes
+   * recorded up to `asOf`, the moment the writer loaded the model: one another
+   * conversation added since then was never read, so it stays in view.
+   */
+  rewriteModel(modelId: string, text: string, asOf: number, embedding?: number[], agent?: string, conversation?: string): { ok: boolean; reason?: string } {
+    if (this.wholeView(modelId).rewrittenAt > asOf) return { ok: false, reason: 'It was rewritten after you loaded it.' };
+    this.ctx.storage.transactionSync(() => this.insertRewrite(modelId, text, Date.now(), asOf, embedding, agent, conversation));
+    return { ok: true };
+  }
+
+  private insertRewrite(modelId: string, text: string, at: number, coversUntil: number, embedding?: number[], agent?: string, conversation?: string): void {
+    const id = crypto.randomUUID();
+    this.sql.exec('INSERT INTO observations (id, text, timestamp, source, embedding, tz, agent, conversation, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      id, this.seal(text, 'obs.text'), at, 'rewrite', embedding ? this.sealVec(embedding, 'obs.vec') : null, this.getTimezone(), agent ?? null, conversation ?? null, at);
+    this.sql.exec('INSERT INTO observation_tags (observation_id, model_id) VALUES (?, ?)', id, modelId);
+    this.sql.exec(`INSERT INTO whole_models (model_id, rewrite_id, covers_until, rewritten_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(model_id) DO UPDATE SET rewrite_id = excluded.rewrite_id, covers_until = excluded.covers_until, rewritten_at = excluded.rewritten_at`, modelId, id, coversUntil, at);
+  }
+
+  /**
+   * Skill pages (Dec 26, 2026, one day, one account) become first rewrites of
+   * their models, once. The old table is left as it was, so the version that
+   * used it can still be rolled back to.
+   */
+  private adoptSkillPages(): void {
+    if (!this.wholeEnabled() || this.getConfig('skill_pages_adopted')) return;
+    if (this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'skill_pages'").toArray().length === 0) return;
+    const pages = this.sql.exec('SELECT model_id, text, agent, created_at FROM skill_pages WHERE id IN (SELECT MAX(id) FROM skill_pages GROUP BY model_id)')
+      .toArray() as Array<{ model_id: string; text: string; agent: string; created_at: number }>;
+    this.ctx.storage.transactionSync(() => {
+      for (const p of pages) {
+        const text = this.open(p.text, 'skill.text');
+        if (text && !this.isWhole(p.model_id)) this.insertRewrite(p.model_id, text, p.created_at, p.created_at, undefined, p.agent);
+      }
+      this.setConfig('skill_pages_adopted', String(Date.now()));
+    });
   }
 
   resetMemory(): { cleared: true } {
@@ -2187,7 +2231,8 @@ export class MemoryDO extends DurableObject<Env> {
     // The vault stays: a sealed pyramid never goes back to plain.
     this.sql.exec("DELETE FROM config WHERE key != 'vault'");
     this.sql.exec('DELETE FROM self_portrait');
-    this.sql.exec('DELETE FROM skill_pages');
+    this.sql.exec('DELETE FROM whole_models');
+    this.sql.exec('DROP TABLE IF EXISTS skill_pages');
     this.ensureSeedModels();
     return { cleared: true };
   }
