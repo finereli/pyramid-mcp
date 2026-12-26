@@ -51,7 +51,7 @@ interface ImportState {
   /** Set when timing began partway through (an import staged before it was counted). */
   partialTiming?: boolean;
 }
-type Field = 'obs.text' | 'sum.text' | 'model.desc' | 'portrait.text' | 'portrait.why' | 'obs.vec' | 'sum.vec' | 'import.conv' | 'import.earlier' | 'import.chunk' | 'import.vec' | 'import.email';
+type Field = 'obs.text' | 'sum.text' | 'model.desc' | 'portrait.text' | 'portrait.why' | 'skill.text' | 'skill.why' | 'obs.vec' | 'sum.vec' | 'import.conv' | 'import.earlier' | 'import.chunk' | 'import.vec' | 'import.email';
 const NAME = 'model.name';
 import { recoveryKeyId } from './recovery';
 import { DUMP_TABLES, importable, insertStatement, splitStatements } from './dump.js';
@@ -110,6 +110,8 @@ export function isAgentWritten(name: string): boolean {
   return isSelfModel(name);
 }
 
+/** One version of a model's skill page. Empty text means the page was removed. `version` counts per model: 1, 2, 3. */
+export interface SkillVersion { version: number; text: string; why: string; agent: string; createdAt: number }
 export interface PortraitVersion { id: number; text: string; why: string; createdAt: number }
 
 export function isProtectedSeed(name: string): boolean {
@@ -298,6 +300,17 @@ export class MemoryDO extends DurableObject<Env> {
         why        TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
+      -- A model's skill page: how to do this kind of work, written by the agents (edit_skill), never by the
+      -- summarizer. Every version kept, newest is current, empty text means removed. Shared like the model is.
+      CREATE TABLE IF NOT EXISTS skill_pages (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        model_id   TEXT NOT NULL,
+        text       TEXT NOT NULL,
+        why        TEXT NOT NULL,
+        agent      TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_skill_model ON skill_pages(model_id, id);
     `);
     // Add columns introduced after the initial schema, for DOs created earlier.
     try { this.sql.exec('ALTER TABLE models ADD COLUMN last_summarized_count INTEGER NOT NULL DEFAULT 0'); } catch { /* already present */ }
@@ -548,6 +561,7 @@ export class MemoryDO extends DurableObject<Env> {
       observations: r => ({ ...r, text: this.open(r.text, 'obs.text'), embedding: vec(r.embedding, 'obs.vec') }),
       summaries: r => ({ ...r, text: this.open(r.text, 'sum.text'), embedding: vec(r.embedding, 'sum.vec') }),
       self_portrait: r => ({ ...r, text: this.open(r.text, 'portrait.text'), why: this.open(r.why, 'portrait.why') }),
+      skill_pages: r => ({ ...r, text: this.open(r.text, 'skill.text'), why: this.open(r.why, 'skill.why') }),
     };
     for (const t of DUMP_TABLES) {
       let after = -1;
@@ -584,7 +598,7 @@ export class MemoryDO extends DurableObject<Env> {
     if (!opts.append && !statements.some(s => s.startsWith('INSERT INTO models'))) return { ok: false, reason: "that doesn't look like a Pyramid export" };
     this.ctx.storage.transactionSync(() => {
       if (!opts.append) {
-        for (const t of ['observation_tags', 'summary_sources', 'summaries', 'self_portrait', 'models']) this.sql.exec(`DELETE FROM ${t}`);
+        for (const t of ['observation_tags', 'summary_sources', 'summaries', 'self_portrait', 'skill_pages', 'models']) this.sql.exec(`DELETE FROM ${t}`);
         this.setConfig('importing', String(Date.now()));
       }
       for (const s of statements) this.sql.exec(s);
@@ -625,7 +639,8 @@ export class MemoryDO extends DurableObject<Env> {
     return q("SELECT COUNT(*) AS c FROM models WHERE typeof(name) = 'text' OR typeof(description) = 'text'")
       + q("SELECT COUNT(*) AS c FROM observations WHERE typeof(text) = 'text' OR (embedding IS NOT NULL AND LENGTH(embedding) % 4 = 0)")
       + q("SELECT COUNT(*) AS c FROM summaries WHERE typeof(text) = 'text' OR (embedding IS NOT NULL AND LENGTH(embedding) % 4 = 0)")
-      + q("SELECT COUNT(*) AS c FROM self_portrait WHERE typeof(text) = 'text' OR typeof(why) = 'text'");
+      + q("SELECT COUNT(*) AS c FROM self_portrait WHERE typeof(text) = 'text' OR typeof(why) = 'text'")
+      + q("SELECT COUNT(*) AS c FROM skill_pages WHERE typeof(text) = 'text' OR typeof(why) = 'text'");
   }
 
   /** Seal every plain value. Idempotent: rows already sealed (blobs) are skipped. */
@@ -655,6 +670,10 @@ export class MemoryDO extends DurableObject<Env> {
     }
     for (const r of this.sql.exec("SELECT id, text, why FROM self_portrait WHERE typeof(text) = 'text'").toArray() as Array<{ id: number; text: string; why: string }>) {
       this.sql.exec('UPDATE self_portrait SET text = ?, why = ? WHERE id = ?', v.sealText(r.text, 'portrait.text'), v.sealText(r.why, 'portrait.why'), r.id);
+      rows++;
+    }
+    for (const r of this.sql.exec("SELECT id, text, why FROM skill_pages WHERE typeof(text) = 'text'").toArray() as Array<{ id: number; text: string; why: string }>) {
+      this.sql.exec('UPDATE skill_pages SET text = ?, why = ? WHERE id = ?', v.sealText(r.text, 'skill.text'), v.sealText(r.why, 'skill.why'), r.id);
       rows++;
     }
     return { rows };
@@ -2117,6 +2136,34 @@ export class MemoryDO extends DurableObject<Env> {
     return row.id;
   }
 
+  // ---------- Skill pages ----------
+
+  /** A model's skill page versions, newest first, removals included. */
+  listSkillVersions(modelId: string, limit: number): SkillVersion[] {
+    const total = (this.sql.exec('SELECT COUNT(*) AS c FROM skill_pages WHERE model_id = ?', modelId).one() as { c: number }).c;
+    return (this.sql.exec('SELECT text, why, agent, created_at FROM skill_pages WHERE model_id = ? ORDER BY id DESC LIMIT ?', modelId, limit)
+      .toArray() as Array<{ text: string; why: string; agent: string; created_at: number }>)
+      .map((r, i) => ({ version: total - i, text: this.open(r.text, 'skill.text'), why: this.open(r.why, 'skill.why'), agent: r.agent, createdAt: r.created_at }));
+  }
+
+  /** A model's current skill page, or undefined when it has none (never written, or removed). */
+  getSkill(modelId: string): SkillVersion | undefined {
+    const current = this.listSkillVersions(modelId, 1)[0];
+    return current?.text ? current : undefined;
+  }
+
+  /** Store a new version as the model's current skill page. Empty text removes the page. */
+  saveSkill(modelId: string, text: string, why: string, agent: string = DEFAULT_AGENT): number {
+    this.sql.exec('INSERT INTO skill_pages (model_id, text, why, agent, created_at) VALUES (?, ?, ?, ?, ?)', modelId, this.seal(text, 'skill.text'), this.seal(why, 'skill.why'), agent, Date.now());
+    return (this.sql.exec('SELECT COUNT(*) AS c FROM skill_pages WHERE model_id = ?', modelId).one() as { c: number }).c;
+  }
+
+  /** The ids of the models that have a skill page now, for the index. */
+  modelsWithSkill(): Set<string> {
+    const rows = this.sql.exec('SELECT model_id, text FROM skill_pages WHERE id IN (SELECT MAX(id) FROM skill_pages GROUP BY model_id)').toArray() as Array<{ model_id: string; text: string }>;
+    return new Set(rows.filter(r => this.open(r.text, 'skill.text')).map(r => r.model_id));
+  }
+
   resetMemory(): { cleared: true } {
     this.sql.exec('DELETE FROM observation_tags');
     this.sql.exec('DELETE FROM observations');
@@ -2127,6 +2174,7 @@ export class MemoryDO extends DurableObject<Env> {
     // The vault stays: a sealed pyramid never goes back to plain.
     this.sql.exec("DELETE FROM config WHERE key != 'vault'");
     this.sql.exec('DELETE FROM self_portrait');
+    this.sql.exec('DELETE FROM skill_pages');
     this.ensureSeedModels();
     return { cleared: true };
   }

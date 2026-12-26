@@ -121,6 +121,7 @@ export function formatModelIndex(
   models: ModelRow[],
   activity?: Map<string, { obsCount: number; latest: number | null }>,
   tz = 'UTC',
+  skills: ReadonlySet<string> = new Set(),
 ): string {
   if (models.length === 0) return '';
   const sorted = [...models].sort((a, b) => a.name.localeCompare(b.name));
@@ -130,9 +131,10 @@ export function formatModelIndex(
     if (!a || a.obsCount === 0 || a.latest === null) return ' [no notes yet]';
     return ` [${a.obsCount} obs · last ${localDate(a.latest, tz)}]`;
   };
-  const lines = sorted.map(m => `- ${m.name}: ${m.description ?? ''}`.trimEnd() + meta(m));
+  const lines = sorted.map(m => `- ${m.name}: ${m.description ?? ''}`.trimEnd() + (skills.has(m.id) ? ' [skill]' : '') + meta(m));
   const legend = activity
     ? ' Brackets show how many notes back each model and when the newest was written; an old date means its description may be out of date.'
     : '';
-  return `# Model index\n_The mental models available. Pass any of these names to load_model to pull its view.${legend}_\n\n${lines.join('\n')}`;
+  const skillLegend = skills.size > 0 ? ' [skill] marks a model with a skill page: load it before doing that kind of work, and follow the page.' : '';
+  return `# Model index\n_The mental models available. Pass any of these names to load_model to pull its view.${legend}${skillLegend}_\n\n${lines.join('\n')}`;
 }

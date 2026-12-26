@@ -43,6 +43,7 @@ A **conversation** is one continuous context on the agent's side. MCP clients ge
 models            id, name, description, is_seed, archived, created_at, last_summarized_count (unused, kept)
 observations      id, text, timestamp, source, embedding, tz, agent, conversation, recorded_at
 self_portrait     id, text, why, created_at, agent
+skill_pages       id, model_id, text, why, agent, created_at (every version kept; empty text = removed)
 observation_tags  observation_id, model_id
 summaries         id, model_id, tier, text, start_timestamp, end_timestamp, source_count, is_dirty (unused), embedding
 summary_sources   summary_id, source_type ('observation' | 'summary'), source_id
@@ -130,6 +131,10 @@ The response ends by saying so in-band: nothing is loaded yet - pick the relevan
 
 **`load_model(name, since)`** returns what changed since an earlier load. Every view ends with an "as of" stamp (ISO time); an agent coming back to a model later in a long conversation, or after a break, passes it as `since`. The answer is "no changes", or the new notes (newest first) when there are fewer than one summary batch (`TIER0_MAX_OBS` notes and `TIER0_MAX_CHARS` chars), or the full current view with a line saying how many notes are new, since past that point the pyramid has summarized them and the view is the shorter way to catch up. Notes from the calling conversation are left out; notes the agent can't see (another agent's self) too. This is the primitive behind a linear context (CONTEXT.md): an agent's context only grows at the end, and updates arrive as events in order instead of rewriting what was loaded.
 
+**Skill pages** (Dec 2026). Any model except self can have one: how to do a kind of work, written by the agents with `edit_skill` and never by the summarizer. A method can't be left to compression: a summary of notes about a method keeps the project news and loses the steps. `load_model` shows the page first, word for word, and the index marks the model `[skill]`; notes and summaries are unchanged underneath. There is no separate type of model, so a model becomes a skill when its page is written and stops when the page is emptied. Pages are shared across agents, like the models they belong to. With `since`, an edited page comes back whole.
+
+The known risk is that rules get added and never retired. The 6,000-character cap makes a new rule compete for room, but an agent at the cap can still squeeze the wording instead of cutting. The next thing to try, by hand first, is rewriting a page from the notes without looking at the old one, and showing the person what was dropped.
+
 Self has a portrait the agent writes itself (`edit_self`), not a summary.[^portrait] Sizing: at 500 observations a model's cover is ~2 tier-2 + ≤4 tier-1 + ≤4 tier-0 + the tail, roughly 15K chars / 4K tokens; a five-model load is ~20K tokens. Fine for a 1M-token model.
 
 Conversation start is driven by the MCP server `instructions` field (call `load_memory` first, then `load_model` once per relevant model; record as you go; the confidence-metadata legend). A Claude Code `SessionStart` hook makes it guaranteed (README).
@@ -149,6 +154,7 @@ A bottom-up pyramid cannot know at tier-0 time which detail will matter later. H
 - `load_memory()` - §6.1; the map: model index + recent notes, no arguments.
 - `load_model(name, since?)` - §6.1; one model's view, stamped "as of"; with `since`, what changed (new notes or the full view). Also triggers background growth for the loaded model.
 - `edit_self(old_text, new_text, why)` - the agent's own portrait, by exact-quote replacement.
+- `edit_skill(model, old_text, new_text, why)` - a model's skill page, edited the same way (§6.1).
 - `set_timezone(timezone)` - the user's current IANA zone.
 - `recall(query, recency?, summaries?)` - §6.2, with the weights as arguments.
 - Not tools: `pyramid/changes` (JSON-RPC, for apps) returns what other agents recorded since a time on given models; the **PyramidApi** entrypoint (src/api.ts) speaks the same JSON-RPC to Eli's apps over a service binding, authorized by the person's finereli-login token; admin routes (`/admin/*`, `x-admin-token`) seed with original timestamps, re-embed, advance, inspect.

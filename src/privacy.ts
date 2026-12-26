@@ -20,7 +20,7 @@ const BODY = `
 <p>You sign in with Google through login.finereli.com. Pyramid keeps your Google account id, which tells your memory apart from everyone else's, and the email address you signed in with, stored apart from your memory. I use the email to write to you about outages, changes to the service or this policy, problems with your account, and other things I make that you may find useful, or to ask how you use Pyramid. I won't sell it or share it.</p>
 
 <h2>What it keeps</h2>
-<p>The notes your agents write as you talk, the summaries made from them, the names and descriptions of the topics they're filed under, each agent's self-portrait, and the embeddings used to search them. Each person's memory is a separate database at Cloudflare.</p>
+<p>The notes your agents write as you talk, the summaries made from them, the names and descriptions of the topics they're filed under, each agent's self-portrait, the skill pages your agents write, and the embeddings used to search them. Each person's memory is a separate database at Cloudflare.</p>
 <p>To write the summaries, Pyramid sends the text of your notes to Claude Haiku, Anthropic's model, through OpenRouter, with OpenRouter's setting that rules out providers who keep or train on the data. To make the search, it sends the same text to a model that Cloudflare runs (Workers AI), the same company that hosts the service. Neither Anthropic nor Cloudflare uses that text to train models.</p>
 
 <h2>Encryption</h2>

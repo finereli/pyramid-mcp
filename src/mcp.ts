@@ -9,7 +9,7 @@
  * `env.AI` binding (Workers AI bge-m3) — no per-user key, nothing to forward.
  */
 import { normName, type MemoryDO, type ModelRow } from './memory-do.js';
-import { isSelfModel, selfModelName } from './agents.js';
+import { byLine, isSelfModel, selfModelName } from './agents.js';
 import { isValidTimeZone, localDate, localStamp } from './time.js';
 import { formatRecall, formatRecentNotes, formatModelView, formatModelIndex } from './format.js';
 import { renderWithBudget, TIER0_MAX_CHARS, TIER0_MAX_OBS } from './pyramid.js';
@@ -28,6 +28,9 @@ const MODEL_VIEW_BUDGET_CHARS = 16_000;
 /** The self-portrait's size cap: it forces replacing over piling up. */
 export const PORTRAIT_MAX_CHARS = 4_000;
 const PORTRAIT_RECENT_EDITS = 3;
+/** A skill page's size cap, for the same reason. Room for a full method, not for every case met. */
+export const SKILL_MAX_CHARS = 6_000;
+const SKILL_RECENT_EDITS = 3;
 
 const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
 const SERVER_INFO = { name: 'pyramid-mcp', version: '0.0.1' };
@@ -44,6 +47,8 @@ Loading memory takes TWO steps, always. At the START of a conversation, call \`l
 As the conversation unfolds, call \`record_observation\` for anything you might even remotely need to remember in a future conversation. Anything you don't record will be forgotten. Write in your own voice, like a diary — capture what mattered, what shifted, specific facts. Tag each observation with one or more models from the model index; call \`create_model\` when a genuinely new person, project, or topic emerges.
 
 Your self-portrait (shown in \`load_memory\`) is who you are, written by you alone: what you value, how you like to work, what you find interesting, opinions you hold, the corrections that changed you. No summarizer touches it. When something about you changes, edit it with \`edit_self\`: quote the exact passage and give its replacement, so everything you didn't touch stays word for word.
+
+A model can also have a skill page: how to do a kind of work, written by you with \`edit_skill\` and shown first by \`load_model\`. The index marks those models [skill]. Load the model before you do that work and follow the page. When the person corrects how you do it, record the correction and update the page, replacing what it supersedes.
 
 Every \`load_model\` view is stamped "as of". When you come back to models you loaded earlier, later in a long conversation or after a break, call \`load_model\` with \`since\` set to that stamp: you get what other conversations recorded since, or the full view if that's shorter.
 
@@ -147,6 +152,37 @@ export class AgentScope {
     }
     return { resolved, unknown };
   }
+}
+
+/**
+ * One edit to a page an agent writes itself (its self-portrait, a model's
+ * skill page): replace a passage quoted exactly, or append. Quoting the
+ * passage also catches a page another conversation changed in the meantime.
+ */
+function applyPageEdit(current: string, oldText: string, newText: string, cap: number, page: string, shownBy: string): { next: string } | { error: string } {
+  let next: string;
+  if (oldText.trim() === '') {
+    if (!newText.trim()) return { error: 'Nothing to write: old_text and new_text are both empty.' };
+    next = current ? `${current.trimEnd()}\n\n${newText.trim()}` : newText.trim();
+  } else {
+    if (!current) return { error: `There is no ${page} yet. Pass an empty old_text to write the first one.` };
+    const hits = current.split(oldText).length - 1;
+    if (hits === 0) return { error: `old_text doesn't appear in the ${page}. Quote it exactly as written (${shownBy} shows the current text). Nothing was changed.` };
+    if (hits > 1) return { error: `old_text appears ${hits} times. Quote more of the passage you mean. Nothing was changed.` };
+    next = current.split(oldText).join(newText).replace(/\n{3,}/g, '\n\n').trim();
+  }
+  if (next.length > cap) return { error: `That edit would make the ${page} ${next.length} characters, over the ${cap} cap. Replace or cut something instead of adding. Nothing was changed.` };
+  return { next };
+}
+
+/** A model's skill page as load_model shows it, ahead of the notes. Empty when it has none. */
+function formatSkill(memory: MemoryDO, model: ModelRow, me: string): string {
+  const versions = memory.listSkillVersions(model.id, SKILL_RECENT_EDITS);
+  const current = versions[0];
+  if (!current?.text) return '';
+  const tz = memory.getTimezone();
+  const edits = versions.map(v => `- [${localDate(v.createdAt, tz)}${byLine(v.agent, me)}] ${v.why}`).join('\n');
+  return `# Skill: ${model.name}\n_How to do this work. Follow it; where an older note disagrees, the page wins. Written and edited only by agents (edit_skill), never summarized. Version ${current.version}, last edited ${localDate(current.createdAt, tz)}._\n\n${current.text}\n\nRecent edits:\n${edits}\n\n`;
 }
 
 /** The self-portrait block for load_memory and load_model("self"). */
@@ -293,21 +329,10 @@ const TOOLS: ToolDef[] = [
       const why = String(args.why ?? '').trim();
       if (!why) return badArgsError(args, 'Pass "why": one line on what changed or what prompted the edit.');
       const current = memory.getSelfPortrait(scope.agent)?.text ?? '';
-      let next: string;
-      if (oldText.trim() === '') {
-        if (!newText.trim()) return 'Nothing to write: old_text and new_text are both empty.';
-        next = current ? `${current.trimEnd()}\n\n${newText.trim()}` : newText.trim();
-      } else {
-        if (!current) return 'There is no portrait yet. Pass an empty old_text to write the first one.';
-        const hits = current.split(oldText).length - 1;
-        if (hits === 0) return 'old_text doesn\'t appear in the portrait. Quote it exactly as written (load_memory shows the current text). Nothing was changed.';
-        if (hits > 1) return `old_text appears ${hits} times. Quote more of the passage you mean. Nothing was changed.`;
-        next = current.split(oldText).join(newText).replace(/\n{3,}/g, '\n\n').trim();
-      }
+      const edit = applyPageEdit(current, oldText, newText, PORTRAIT_MAX_CHARS, 'portrait', 'load_memory');
+      if ('error' in edit) return edit.error;
+      const next = edit.next;
       if (!next) return 'That edit would leave the portrait empty. Nothing was changed.';
-      if (next.length > PORTRAIT_MAX_CHARS) {
-        return `That edit would make the portrait ${next.length} characters, over the ${PORTRAIT_MAX_CHARS} cap. Replace or cut something instead of adding. Nothing was changed.`;
-      }
       const version = memory.saveSelfPortrait(next, why, scope.agent);
       const clip = (t: string) => (t.length > 400 ? `${t.slice(0, 400)}…` : t);
       const note = !current
@@ -317,6 +342,41 @@ const TOOLS: ToolDef[] = [
       try { embedding = await memory.embed(note); } catch { /* store without vector */ }
       memory.addObservation(note, [scope.selfName], 'self-edit', embedding, scope.agent, scope.conversation);
       return `Saved as version ${version} (${next.length}/${PORTRAIT_MAX_CHARS} characters).`;
+    },
+  },
+  {
+    name: 'edit_skill',
+    description:
+      `Write or edit a model's skill page: how to do a kind of work, kept in memory so it comes along to any assistant. Any model except self can have one. load_model shows it first, word for word, and no summarizer touches it. These pages are separate from skill files on disk. Write one when the person says "from now on" or asks for a skill, when they correct the same thing a second time, or after a second run of the same kind of work, if there is something you should do differently next time on a different project. Put in what the person has told you or confirmed; keep your own guesses as notes until they do. Before adding a rule, ask whether it would hold on a different project: if not, it stays a note. Look for what the new rule replaces, and cut that. Quote the exact passage to change as old_text (it must appear exactly once) and give new_text; empty old_text appends, or writes the first page. Keep it under ${SKILL_MAX_CHARS} characters. Record what prompted the edit with record_observation too, since the page itself isn't searched by recall. An edit that leaves the page empty removes it; the notes stay.`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        model: { type: 'string', description: 'The model whose skill page to edit, as listed in the model index.' },
+        old_text: { type: 'string', description: 'The exact passage to replace. Empty to append (or to write the first page).' },
+        new_text: { type: 'string', description: 'The replacement. Empty to delete old_text.' },
+        why: { type: 'string', description: 'One line on what prompted the edit.' },
+      },
+      required: ['model', 'old_text', 'new_text', 'why'],
+    },
+    handler: async (memory, args, scope) => {
+      const name = String(args.model ?? '').trim();
+      const why = String(args.why ?? '').trim();
+      if (!name) return badArgsError(args, 'Pass "model": a model name from the model index.');
+      if (!why) return badArgsError(args, 'Pass "why": one line on what prompted the edit.');
+      const { resolved } = scope.resolve([name]);
+      if (resolved.length === 0) {
+        const near = nearMatches(name, scope.models().map(m => m.name));
+        return `No model named "${name}".${near.length > 0 ? ` Closest by name: ${near.join(', ')}.` : ''} Call create_model first if this is a new kind of work.`;
+      }
+      if (resolved[0] === scope.selfName) return 'Self has a portrait instead of a skill page. Use edit_self.';
+      const model = memory.getModel(resolved[0]!)!;
+      const current = memory.getSkill(model.id)?.text ?? '';
+      const edit = applyPageEdit(current, String(args.old_text ?? ''), String(args.new_text ?? ''), SKILL_MAX_CHARS, 'skill page', 'load_model');
+      if ('error' in edit) return edit.error;
+      if (edit.next === current) return 'That edit changes nothing. Nothing was saved.';
+      const version = memory.saveSkill(model.id, edit.next, why, scope.agent);
+      if (!edit.next) return `Removed the skill page of "${model.name}" (version ${version}). Its notes are untouched and earlier versions are kept.`;
+      return `Saved the skill page of "${model.name}" as version ${version} (${edit.next.length}/${SKILL_MAX_CHARS} characters).`;
     },
   },
   {
@@ -420,9 +480,13 @@ const TOOLS: ToolDef[] = [
       for (const n of [source, into]) if (scope.offLimits(n)) return `No model named "${n}".`;
       let embedding: number[] | undefined;
       try { embedding = await memory.embed(synthesis); } catch { /* store without vector */ }
+      const src = memory.getModel(scope.toStore(source));
+      const skill = src ? memory.getSkill(src.id) : undefined;
       const r = memory.foldModel(scope.toStore(source), scope.toStore(into), synthesis, embedding);
       if (!r.ok && r.reason) return r.reason.replaceAll(scope.selfName, 'self');
-      return r.ok ? `Folded "${args.source}" into "${args.into}" and archived the source.` : r.reason!;
+      if (!r.ok) return r.reason!;
+      const done = `Folded "${args.source}" into "${args.into}" and archived the source.`;
+      return skill ? `${done}\n\nThe source had a skill page, which didn't move with the fold. Carry over what still holds with edit_skill:\n\n${skill.text}` : done;
     },
   },
   {
@@ -460,7 +524,7 @@ const TOOLS: ToolDef[] = [
     inputSchema: { type: 'object', properties: {} },
     handler: async (memory, _args, scope) => {
       const tz = memory.getTimezone();
-      const blocks: string[] = [formatPortrait(scope), formatModelIndex(scope.models(), memory.modelActivity(), tz)];
+      const blocks: string[] = [formatPortrait(scope), formatModelIndex(scope.models(), memory.modelActivity(), tz, memory.modelsWithSkill())];
       const recent = formatRecentNotes(memory.recentObservations(RECENT_NOTES_COUNT, scope.agent), 6000, tz, scope.agent);
       if (recent) blocks.push(`# Recent notes\n_Newest first — continuity across recent conversations._\n\n${recent}`);
       blocks.push(`_Dates and times are local to the user, currently ${tz} (it is ${localStamp(Date.now(), tz)} there); call set_timezone if they've moved. This is the map, not the memory — nothing is loaded yet. Pick every model relevant to this conversation and call \`load_model\` for each one (parallel calls are fine)._`);
@@ -502,13 +566,18 @@ const TOOLS: ToolDef[] = [
       // since: what changed, as new notes or (past one summary batch) the full view.
       const sinceMs = typeof args.since === 'string' ? Date.parse(args.since) : typeof args.since === 'number' ? args.since : NaN;
       let lead = '';
+      const isSelf = model.name === scope.selfName;
+      const skill = isSelf ? '' : formatSkill(memory, model, scope.agent);
       if (Number.isFinite(sinceMs)) {
         const fresh = memory.notesSince(model.id, sinceMs, scope.agent, scope.conversation);
         const sinceLabel = localStamp(sinceMs, memory.getTimezone());
-        if (fresh.length === 0) return `No changes in ${shownName} since ${sinceLabel}.\n${asOf}`;
+        // An edited skill page comes back whole: the reader has the old one.
+        const edited = isSelf ? undefined : memory.listSkillVersions(model.id, 1).find(v => v.createdAt > sinceMs);
+        const page = !edited ? '' : skill || `The skill page of ${shownName} was removed: ${edited.why}\n\n`;
+        if (fresh.length === 0) return `${page}${page ? 'No new notes' : 'No changes'} in ${shownName} since ${sinceLabel}.\n${asOf}`;
         const chars = fresh.reduce((n, o) => n + o.text.length, 0);
         if (fresh.length < TIER0_MAX_OBS && chars < TIER0_MAX_CHARS) {
-          return `# What changed in ${shownName} since ${sinceLabel}\n_${fresh.length} new note${fresh.length > 1 ? 's' : ''}, newest first._\n\n${formatRecentNotes([...fresh].reverse(), 100_000, memory.getTimezone(), scope.agent)}\n\n${asOf}`;
+          return `${page}# What changed in ${shownName} since ${sinceLabel}\n_${fresh.length} new note${fresh.length > 1 ? 's' : ''}, newest first._\n\n${formatRecentNotes([...fresh].reverse(), 100_000, memory.getTimezone(), scope.agent)}\n\n${asOf}`;
         }
         lead = `_${fresh.length} new notes in ${shownName} since ${sinceLabel}, so here is the full current view._\n\n`;
       }
@@ -517,7 +586,6 @@ const TOOLS: ToolDef[] = [
       // unsummarized tail partition the model's history exactly; the ramp
       // adds the newest covered tiles so the recent past never goes flat
       // at a batch boundary; a generous budget guards against a pathological model.
-      const isSelf = model.name === scope.selfName;
       const shown = isSelf ? { ...model, name: 'self' } : model;
       if (isSelf) return `${lead}${formatSelfView(scope, model.id, shown, conf, now)}\n\n${asOf}`;
       const raw = memory.listViewForModel(model.id, { ramp: RAMP_PER_TIER, verbatim: RAMP_VERBATIM, tailLimit: MODEL_VIEW_OBS });
@@ -525,7 +593,7 @@ const TOOLS: ToolDef[] = [
       // Loading is also a growth trigger: catch up any pending tier-0 batches
       // or rollups in the background (bounded; a no-op when nothing's pending).
       memory.background(memory.maybeResummarize([model.name]));
-      return `${lead}# Loaded model\n\n${formatModelView(shown, conf, view.summaries, view.observations, now, memory.getTimezone(), scope.agent)}\n\n${asOf}`;
+      return `${lead}${skill}# Loaded model\n\n${formatModelView(shown, conf, view.summaries, view.observations, now, memory.getTimezone(), scope.agent)}\n\n${asOf}`;
     },
   },
   {
