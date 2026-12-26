@@ -133,6 +133,8 @@ The response ends by saying so in-band: nothing is loaded yet - pick the relevan
 
 **Skill pages** (Dec 2026). Any model except self can have one: how to do a kind of work, written by the agents with `edit_skill` and never by the summarizer. A method can't be left to compression: a summary of notes about a method keeps the project news and loses the steps. `load_model` shows the page first, word for word, and the index marks the model `[skill]`; notes and summaries are unchanged underneath. There is no separate type of model, so a model becomes a skill when its page is written and stops when the page is emptied. Pages are shared across agents, like the models they belong to. With `since`, an edited page comes back whole.
 
+They are being tried on named pyramids first: `SKILLS_ALLOW` (a secret, comma-separated Google ids or MemoryDO ids) says which. Everywhere else the tool isn't listed, the instructions don't mention it, and every view is as it was.
+
 The known risk is that rules get added and never retired. The 6,000-character cap makes a new rule compete for room, but an agent at the cap can still squeeze the wording instead of cutting. The next thing to try, by hand first, is rewriting a page from the notes without looking at the old one, and showing the person what was dropped.
 
 Self has a portrait the agent writes itself (`edit_self`), not a summary.[^portrait] Sizing: at 500 observations a model's cover is ~2 tier-2 + ≤4 tier-1 + ≤4 tier-0 + the tail, roughly 15K chars / 4K tokens; a five-model load is ~20K tokens. Fine for a 1M-token model.

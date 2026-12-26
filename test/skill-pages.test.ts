@@ -2,7 +2,9 @@ import { SELF, env } from 'cloudflare:test';
 import { describe, it, expect } from 'vitest';
 
 const newKey = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const user = () => 'skill-' + crypto.randomUUID();
+// SKILLS_ALLOW in vitest.config.ts names skill-0 to skill-19; anyone else has no skill pages.
+let next = 0;
+const user = () => `skill-${next++}`;
 const stub = (u: string) => env.MEMORY_DO.get(env.MEMORY_DO.idFromName(u));
 
 async function call(u: string, name: string, args: object, headers: Record<string, string> = {}): Promise<string> {
@@ -93,6 +95,32 @@ describe('skill pages (edit_skill)', () => {
     const out = await call(u, 'fold', { source: 'bread', into: 'cooking', synthesis: 'We baked bread.' });
     expect(out).toContain('Folded');
     expect(out).toContain('Rest the dough.');
+  });
+
+  it('without the flag there is no sign of it: tools, instructions, views, even with a page in the store', async () => {
+    const rpc = async (u: string, method: string, params: object = {}) => (await (await SELF.fetch('https://example.com/mcp', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-user-id': u }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    })).json()) as { result?: any; error?: { message: string } };
+    const on = user(), off = 'other-' + crypto.randomUUID();
+    const names = async (u: string) => (await rpc(u, 'tools/list')).result.tools.map((t: { name: string }) => t.name);
+    expect(await names(on)).toContain('edit_skill');
+    expect(await names(off)).toEqual((await names(on)).filter((n: string) => n !== 'edit_skill'));
+    expect((await rpc(on, 'initialize')).result.instructions).toContain('edit_skill');
+    expect((await rpc(off, 'initialize')).result.instructions).not.toMatch(/skill/i);
+
+    await call(off, 'create_model', { name: 'baking', description: 'Bread' });
+    const refused = await rpc(off, 'tools/call', { name: 'edit_skill', arguments: { model: 'baking', old_text: '', new_text: 'x', why: 'w' } });
+    expect(refused.error?.message).toBe('Unknown tool: edit_skill');
+    const since = new Date(Date.now() - 1000).toISOString();
+    const s = stub(off);
+    await s.saveSkill((await s.getModel('baking'))!.id, 'A hidden page.', 'w');
+    const seen = [
+      await call(off, 'load_memory', {}),
+      await call(off, 'load_model', { name: 'baking' }),
+      await call(off, 'load_model', { name: 'baking', since }),
+      await call(off, 'fold', { source: 'baking', into: 'world', synthesis: 'We baked.' }),
+    ].join('\n');
+    expect(seen).not.toMatch(/skill|hidden page/i);
   });
 
   it('is sealed at rest, sealed in place when a key first arrives, and restored from a backup', async () => {

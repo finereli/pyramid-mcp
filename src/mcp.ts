@@ -48,8 +48,6 @@ As the conversation unfolds, call \`record_observation\` for anything you might 
 
 Your self-portrait (shown in \`load_memory\`) is who you are, written by you alone: what you value, how you like to work, what you find interesting, opinions you hold, the corrections that changed you. No summarizer touches it. When something about you changes, edit it with \`edit_self\`: quote the exact passage and give its replacement, so everything you didn't touch stays word for word.
 
-A model can also have a skill page: how to do a kind of work, written by you with \`edit_skill\` and shown first by \`load_model\`. The index marks those models [skill]. Load the model before you do that work and follow the page. When the person corrects how you do it, record the correction and update the page, replacing what it supersedes.
-
 Every \`load_model\` view is stamped "as of". When you come back to models you loaded earlier, later in a long conversation or after a break, call \`load_model\` with \`since\` set to that stamp: you get what other conversations recorded since, or the full view if that's shorter.
 
 Use \`recall\` to dig into a specific question — names, dates, numbers, quotes — before stating them as fact, and whenever a loaded model is too compressed to answer: each summary's label shows how many observations went into it, and a deep compression ratio means the detail you need lives below the summary, reachable only by \`recall\`.
@@ -57,6 +55,15 @@ Use \`recall\` to dig into a specific question — names, dates, numbers, quotes
 Recording isn't only for fresh facts from the conversation. When something interesting surfaces — and especially when you reconstruct something from your own memory that you couldn't easily recall at first — it deserves an observation. The moment to write it is when a fuller picture finally coheres, which is often only after the user pushes past your first thin answer: capture that synthesis, and note that it was hard-won through active recollection. Skip the first shallow grab (it's noise); record the version that actually came together. Use your judgment on what counts as interesting — the point is that effortful reconstructions become cheap next time, and the threads the user keeps returning to get reinforced.
 
 Bracketed metadata tells you how much backs a memory and how fresh it is — calibrate your confidence accordingly. A model header like \`[client-cristi · 12 obs · spans 3mo · latest 2026-05-20]\` shows the whole model's backing; a summary label like \`[tier 2 · 47 obs · 61K→1.0K chars · 2026-02-17–2026-06-02]\` shows how many raw observations that one summary compresses and how much text they held versus what you're reading. The deeper the compression, the more an unstated specific needs \`recall\` before you assert it. Never mention models, clusters, or that memory was "loaded"; weave recollections in as your own knowing.`;
+
+/** Added to the instructions where skill pages are on (MemoryDO.skillsEnabled), before the paragraph on "as of". */
+const SKILL_INSTRUCTIONS = `A model can also have a skill page: how to do a kind of work, written by you with \`edit_skill\` and shown first by \`load_model\`. The index marks those models [skill]. Load the model before you do that work and follow the page. When the person corrects how you do it, record the correction and update the page, replacing what it supersedes.
+
+`;
+const AS_OF_PARAGRAPH = 'Every `load_model` view is stamped "as of".';
+export function instructionsFor(skills: boolean): string {
+  return skills ? SERVER_INSTRUCTIONS.replace(AS_OF_PARAGRAPH, () => SKILL_INSTRUCTIONS + AS_OF_PARAGRAPH) : SERVER_INSTRUCTIONS;
+}
 
 // ---------- Tool definitions ----------
 
@@ -177,6 +184,7 @@ function applyPageEdit(current: string, oldText: string, newText: string, cap: n
 
 /** A model's skill page as load_model shows it, ahead of the notes. Empty when it has none. */
 function formatSkill(memory: MemoryDO, model: ModelRow, me: string): string {
+  if (!memory.skillsEnabled()) return '';
   const versions = memory.listSkillVersions(model.id, SKILL_RECENT_EDITS);
   const current = versions[0];
   if (!current?.text) return '';
@@ -481,7 +489,7 @@ const TOOLS: ToolDef[] = [
       let embedding: number[] | undefined;
       try { embedding = await memory.embed(synthesis); } catch { /* store without vector */ }
       const src = memory.getModel(scope.toStore(source));
-      const skill = src ? memory.getSkill(src.id) : undefined;
+      const skill = src && memory.skillsEnabled() ? memory.getSkill(src.id) : undefined;
       const r = memory.foldModel(scope.toStore(source), scope.toStore(into), synthesis, embedding);
       if (!r.ok && r.reason) return r.reason.replaceAll(scope.selfName, 'self');
       if (!r.ok) return r.reason!;
@@ -524,7 +532,7 @@ const TOOLS: ToolDef[] = [
     inputSchema: { type: 'object', properties: {} },
     handler: async (memory, _args, scope) => {
       const tz = memory.getTimezone();
-      const blocks: string[] = [formatPortrait(scope), formatModelIndex(scope.models(), memory.modelActivity(), tz, memory.modelsWithSkill())];
+      const blocks: string[] = [formatPortrait(scope), formatModelIndex(scope.models(), memory.modelActivity(), tz, memory.skillsEnabled() ? memory.modelsWithSkill() : undefined)];
       const recent = formatRecentNotes(memory.recentObservations(RECENT_NOTES_COUNT, scope.agent), 6000, tz, scope.agent);
       if (recent) blocks.push(`# Recent notes\n_Newest first — continuity across recent conversations._\n\n${recent}`);
       blocks.push(`_Dates and times are local to the user, currently ${tz} (it is ${localStamp(Date.now(), tz)} there); call set_timezone if they've moved. This is the map, not the memory — nothing is loaded yet. Pick every model relevant to this conversation and call \`load_model\` for each one (parallel calls are fine)._`);
@@ -572,7 +580,7 @@ const TOOLS: ToolDef[] = [
         const fresh = memory.notesSince(model.id, sinceMs, scope.agent, scope.conversation);
         const sinceLabel = localStamp(sinceMs, memory.getTimezone());
         // An edited skill page comes back whole: the reader has the old one.
-        const edited = isSelf ? undefined : memory.listSkillVersions(model.id, 1).find(v => v.createdAt > sinceMs);
+        const edited = isSelf || !memory.skillsEnabled() ? undefined : memory.listSkillVersions(model.id, 1).find(v => v.createdAt > sinceMs);
         const page = !edited ? '' : skill || `The skill page of ${shownName} was removed: ${edited.why}\n\n`;
         if (fresh.length === 0) return `${page}${page ? 'No new notes' : 'No changes'} in ${shownName} since ${sinceLabel}.\n${asOf}`;
         const chars = fresh.reduce((n, o) => n + o.text.length, 0);
@@ -624,6 +632,8 @@ TOOLS.push({
 });
 
 const TOOLS_BY_NAME = new Map(TOOLS.map(t => [t.name, t]));
+/** Whether this pyramid has the tool: edit_skill is only where skill pages are on. */
+const available = (t: ToolDef, memory: MemoryDO) => t.name !== 'edit_skill' || memory.skillsEnabled();
 
 // ---------- JSON-RPC plumbing ----------
 
@@ -648,7 +658,7 @@ async function dispatch(scope: AgentScope, req: JsonRpcRequest): Promise<object 
         protocolVersion: (req.params?.protocolVersion as string) || DEFAULT_PROTOCOL_VERSION,
         capabilities: { tools: {} },
         serverInfo: SERVER_INFO,
-        instructions: SERVER_INSTRUCTIONS,
+        instructions: instructionsFor(scope.memory.skillsEnabled()),
       });
 
     case 'notifications/initialized':
@@ -660,7 +670,7 @@ async function dispatch(scope: AgentScope, req: JsonRpcRequest): Promise<object 
 
     case 'tools/list':
       return rpcResult(req.id, {
-        tools: TOOLS.map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })),
+        tools: TOOLS.filter(t => available(t, scope.memory)).map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })),
       });
 
     // Not a tool: for an app keeping an agent up to date (Slow Reader's
@@ -683,7 +693,7 @@ async function dispatch(scope: AgentScope, req: JsonRpcRequest): Promise<object 
       const name = req.params?.name as string;
       const args = (req.params?.arguments as Record<string, unknown>) ?? {};
       const tool = TOOLS_BY_NAME.get(name);
-      if (!tool) return rpcError(req.id, -32602, `Unknown tool: ${name}`);
+      if (!tool || !available(tool, scope.memory)) return rpcError(req.id, -32602, `Unknown tool: ${name}`);
       const t0 = Date.now();
       try {
         const text = await tool.handler(scope.memory, args, scope);

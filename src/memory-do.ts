@@ -79,6 +79,8 @@ export class LockedError extends Error {
 const textLen = (col: string) => `(LENGTH(${col}) - CASE WHEN typeof(${col}) = 'blob' THEN ${SEAL_OVERHEAD} ELSE 0 END)`;
 
 export interface Env {
+  /** Whose pyramids have skill pages (skillsEnabled): Google ids or MemoryDO ids, comma-separated. */
+  SKILLS_ALLOW?: string;
   MEMORY_DO: DurableObjectNamespace<MemoryDO>;
   AI: Ai;
   /** The offline recovery key's public half (recovery.ts). Every vault's DEK is also wrapped to it. */
@@ -2137,6 +2139,17 @@ export class MemoryDO extends DurableObject<Env> {
   }
 
   // ---------- Skill pages ----------
+
+  private skillsOn?: boolean;
+  /**
+   * Whether this pyramid has skill pages yet (SKILLS_ALLOW). Decided here, from
+   * the object's own id, so every way in (MCP, the apps' API) agrees and no
+   * request can claim it. Off, nothing an agent sees mentions them.
+   */
+  skillsEnabled(): boolean {
+    return (this.skillsOn ??= (this.env.SKILLS_ALLOW ?? '').split(',').map(s => s.trim()).filter(Boolean)
+      .some(who => who === this.ctx.id.toString() || this.env.MEMORY_DO.idFromName(who).equals(this.ctx.id)));
+  }
 
   /** A model's skill page versions, newest first, removals included. */
   listSkillVersions(modelId: string, limit: number): SkillVersion[] {

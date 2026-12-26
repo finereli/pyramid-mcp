@@ -30,7 +30,7 @@ export default defineWorkersConfig({
         // Tests exercise the dev-auth (header) path, not the OAuth flow.
         miniflare: {
           // RECOVERY_PUBLIC_KEY: a throwaway test pair; its private half is in test/encryption.test.ts.
-          bindings: { DEV_AUTH: 'true', RECOVERY_PUBLIC_KEY: 'jZCVC5bizWjlrYr8f7DodeiPy4R3l9pNT-GLyTtIZRw' },
+          bindings: { DEV_AUTH: 'true', SKILLS_ALLOW: Array.from({ length: 20 }, (_, i) => `skill-${i}`).join(', '), RECOVERY_PUBLIC_KEY: 'jZCVC5bizWjlrYr8f7DodeiPy4R3l9pNT-GLyTtIZRw' },
           workers: [{ name: 'finereli-login', modules: true, script: FAKE_LOGIN, compatibilityDate: '2025-05-01' }],
         },
         wrangler: { configPath: './wrangler.jsonc' },
